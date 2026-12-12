@@ -464,6 +464,7 @@ class UserProfile:
     passphrase_env: str | None = None
     voice_profile: str | None = None  # np. "adam.voice" (profil domyślny)
     network_id: str | None = None     # MAC chipa albo stały adres IP
+    phone: str | None = None          # numer telefonu z kontaktów
     permissions: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
@@ -518,6 +519,8 @@ class UserProfile:
             data["passphrase_env"] = self.passphrase_env
         if self.voice_profile:
             data["voice_profile"] = self.voice_profile
+        if self.phone:
+            data["phone"] = self.phone
         if self.network_id:
             data["network_id"] = self.network_id
         if self.permissions:
@@ -542,6 +545,7 @@ class UserProfile:
             enabled=bool(data.get("enabled", True)),
             passphrase_env=data.get("passphrase_env"),
             voice_profile=data.get("voice_profile"),
+            phone=data.get("phone"),
             network_id=data.get("network_id"),
             permissions=tuple(data.get("permissions", ())),
         )
