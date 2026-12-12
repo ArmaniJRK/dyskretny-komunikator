@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from communicator import (  # noqa: E402
     PCM_FRAME_BYTES,
+    FAKEROOT_PERMISSION,
     ROOT_PERMISSION,
     WRITE_EXTERNAL_STORAGE,
     AddressBook,
@@ -293,19 +294,17 @@ class NetworkIdTests(unittest.TestCase):
         self.assertEqual(updated.network_id, "02:00:00:00:00:42")
 
     def test_everyone_adds_addresses_freely_in_own_system(self):
-        # Jan nie jest administratorem, a mimo to swobodnie zarządza
-        # adresami we własnej książce.
+        # Jan jest fakerootem tylko we własnym systemie i swobodnie
+        # zarządza adresami we własnej książce.
         book = AddressBook.from_dict({
             "self": {"id": "jan", "display_name": "Jan",
                      "network_id": "02:00:00:00:00:03"},
-            "admin_id": "bakita",
             "users": [{"id": "bakita", "relation": "friend",
                        "address": "192.168.1.24",
-                       "network_id": "02:00:00:00:00:02",
-                       "permissions": [ROOT_PERMISSION,
-                                       WRITE_EXTERNAL_STORAGE]}],
+                       "network_id": "02:00:00:00:00:02"}],
         })
-        self.assertFalse(book.is_self_admin)
+        self.assertTrue(book.self_user.has_fakeroot_permissions)
+        self.assertEqual(book.admin_id, "jan")
         updated = book.set_network_id("bakita", "02:00:00:00:00:42")
         self.assertEqual(updated.network_id, "02:00:00:00:00:42")
         added = book.add_user(UserProfile(
@@ -313,7 +312,7 @@ class NetworkIdTests(unittest.TestCase):
             network_id="02:00:00:00:00:43"))
         self.assertEqual(added.network_id, "02:00:00:00:00:43")
 
-    def test_only_one_administrator(self):
+    def test_fakeroot_only_in_own_system(self):
         with self.assertRaises(ValueError):
             AddressBook.from_dict({
                 "self": {"id": "armani", "network_id": "02:00:00:00:00:01",
@@ -326,15 +325,23 @@ class NetworkIdTests(unittest.TestCase):
                                            WRITE_EXTERNAL_STORAGE]}],
             })
 
-    def test_admin_transfer_only_by_current_admin(self):
+    def test_no_admin_transfer_armani_root_others_fakeroot(self):
         book = example_address_book()
-        updated = book.set_admin("bakita")
-        self.assertEqual(book.admin_id, "bakita")
-        self.assertTrue(updated.has_admin_permissions)
-        self.assertFalse(book.self_user.has_admin_permissions)
-        # Armani nie jest już administratorem: nie może przekazać dalej.
+        self.assertTrue(book.self_user.has_root_permissions)
+        # Nie ma przekazywania administracji.
         with self.assertRaises(PermissionError):
-            book.set_admin("jan")
+            book.set_admin("bakita")
+
+    def test_armani_has_root_others_fakeroot(self):
+        armani = example_address_book().self_user
+        self.assertTrue(armani.has_root_permissions)
+        self.assertFalse(armani.has_fakeroot_permissions)
+        jan_book = AddressBook.from_dict({
+            "self": {"id": "jan", "display_name": "Jan",
+                     "network_id": "02:00:00:00:00:03"},
+            "users": []})
+        self.assertTrue(jan_book.self_user.has_fakeroot_permissions)
+        self.assertFalse(jan_book.self_user.has_root_permissions)
 
     def test_remote_settings_commands_are_rejected(self):
         # Obcy nie ingeruje w cudzą książkę/system: protokół przyjmuje
@@ -610,7 +617,7 @@ class AuthTokenTests(unittest.TestCase):
             user = auto_login(book, session)
             self.assertIsNotNone(user)
             self.assertEqual(user.id, "armani")
-            self.assertTrue(user.has_admin_permissions)
+            self.assertTrue(user.has_root_permissions)
 
     def test_new_token_invalidates_old_one(self):
         book = self._book()

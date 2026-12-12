@@ -150,10 +150,13 @@ Zasady:
 - adres sieciowy musi być **unikalny** w całej książce adresowej,
 - **każdy użytkownik swobodnie dodaje adresy w swoim systemie**, we
   własnej książce adresowej,
-- **administrator jest tylko jeden** (`admin_id`, w przykładzie Armani)
-  i nie ma dużo większych praw niż reszta: jego jedyne dodatkowe prawo
-  to przekazanie administracji następcy w swoim systemie. Uprawnienia
-  `ROOT_PERMISSION` + `WRITE_EXTERNAL_STORAGE` może mieć tylko on,
+- **Armani ma prawdziwe uprawnienia `ROOT_PERMISSION`**
+  (+ `WRITE_EXTERNAL_STORAGE`). Każdy inny użytkownik jest rootem tylko
+  we własnym systemie, dlatego jego uprawnienie nazywa się
+  `FAKEROOT_PERMISSION` (+ `WRITE_EXTERNAL_STORAGE`): ma je właściciel
+  książki u siebie, a wpis innego użytkownika w cudzej książce nie niesie
+  roota ani fakeroota i nie daje mu władzy nad cudzym systemem.
+  Nie ma przekazywania administracji,
 - **obcy użytkownik nie może ingerować w ustawienia książki ani systemu
   innego użytkownika**: protokół przyjmuje wyłącznie komunikaty
   połączenia i wiadomości, żadnych zdalnych komend ustawień,
@@ -169,8 +172,6 @@ python communicator.py --set-network-id armani 192.168.1.10
 python communicator.py --add-user zofia --relation friend \
     --address 192.168.1.30 --network-id 02:00:00:00:00:07
 
-# tylko obecny, jedyny administrator:
-python communicator.py --set-admin bakita
 ```
 
 ## Reguła swobodnego zarządzania połączeniem

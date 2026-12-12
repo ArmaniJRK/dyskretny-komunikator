@@ -99,9 +99,17 @@ from voice_profiles import (
 
 MAGIC = b"V2K1"          # rozpoznawanie naszych pakietów UDP
 VERSION = 4              # v4: nagłówek zawiera unikalny adres sieciowy nadawcy
+# Armani ma prawdziwe uprawnienia ROOT. Każdy inny użytkownik jest rootem
+# tylko we własnym systemie, dlatego jego uprawnienie nazywa się FAKEROOT:
+# działa wyłącznie u właściciela książki i nie daje żadnej władzy nad
+# systemem innego użytkownika.
+ROOT_USER_ID = "armani"
 ROOT_PERMISSION = "ROOT_PERMISSION"
+FAKEROOT_PERMISSION = "FAKEROOT_PERMISSION"
 WRITE_EXTERNAL_STORAGE = "WRITE_EXTERNAL_STORAGE"
-KNOWN_PERMISSIONS = {ROOT_PERMISSION, WRITE_EXTERNAL_STORAGE}
+KNOWN_PERMISSIONS = {ROOT_PERMISSION, FAKEROOT_PERMISSION,
+                     WRITE_EXTERNAL_STORAGE}
+LEGACY_PERMISSIONS: dict[str, str] = {}
 NETWORK_ID_BYTES = 45    # najdłuższa tekstowa postać adresu IPv6
 KIND_AUDIO = 0
 KIND_CONTROL = 1
@@ -452,9 +460,11 @@ class UserProfile:
                         albo stały adres IP. W swoim systemie każdy
                         użytkownik dodaje adresy swobodnie; obcy nie może
                         ingerować w cudzą książkę ani system,
-        permissions:    uprawnienia; ROOT_PERMISSION +
-                        WRITE_EXTERNAL_STORAGE ma tylko jeden
-                        administrator, bez dużo większych praw niż reszta.
+        permissions:    uprawnienia; Armani ma ROOT_PERMISSION +
+                        WRITE_EXTERNAL_STORAGE. Każdy inny użytkownik ma
+                        FAKEROOT_PERMISSION + WRITE_EXTERNAL_STORAGE tylko
+                        we własnym systemie i nie może ingerować
+                        w system innych użytkowników.
     """
 
     id: str
@@ -482,6 +492,8 @@ class UserProfile:
         if self.network_id is not None:
             object.__setattr__(
                 self, "network_id", normalize_network_id(self.network_id))
+        object.__setattr__(self, "permissions", tuple(
+            LEGACY_PERMISSIONS.get(p, p) for p in self.permissions))
         unknown = set(self.permissions) - KNOWN_PERMISSIONS
         if unknown:
             raise ValueError(
@@ -492,10 +504,32 @@ class UserProfile:
         return permission in self.permissions
 
     @property
-    def has_admin_permissions(self) -> bool:
-        """Uprawnienia jedynego administratora: ROOT + WRITE_EXTERNAL_STORAGE."""
-        return (self.has_permission(ROOT_PERMISSION)
+    def has_root_permissions(self) -> bool:
+        """Prawdziwy root: tylko Armani (ROOT + WRITE_EXTERNAL_STORAGE)."""
+        return (self.id == ROOT_USER_ID
+                and self.has_permission(ROOT_PERMISSION)
                 and self.has_permission(WRITE_EXTERNAL_STORAGE))
+
+    @property
+    def has_fakeroot_permissions(self) -> bool:
+        """Fakeroot we własnym systemie: FAKEROOT + WRITE_EXTERNAL_STORAGE.
+
+        Dotyczy każdego użytkownika poza Armanim, który ma prawdziwy root.
+        Działa tylko u właściciela danej książki/systemu. W cudzej książce
+        wpis użytkownika nie niesie fakeroota i nie daje mu żadnej władzy
+        nad cudzym systemem.
+        """
+        return (self.has_permission(FAKEROOT_PERMISSION)
+                and self.has_permission(WRITE_EXTERNAL_STORAGE))
+
+    @property
+    def has_owner_permissions(self) -> bool:
+        """Uprawnienia właściciela własnego systemu: root Armaniego
+        albo fakeroot każdego innego użytkownika."""
+        return self.has_root_permissions or self.has_fakeroot_permissions
+
+    # stara nazwa, zgodność wsteczna
+    has_admin_permissions = has_owner_permissions
 
     @property
     def can_connect(self) -> bool:
@@ -644,7 +678,7 @@ class AddressBook:
 
     self_user: UserProfile
     users: dict[str, UserProfile]
-    admin_id: str | None = None  # jedyny administrator; domyślnie właściciel
+    admin_id: str | None = None  # właściciel (fakeroot) tego systemu
 
     def __post_init__(self) -> None:
         if self.admin_id is None:
@@ -652,22 +686,30 @@ class AddressBook:
         self._validate_single_admin()
 
     def _validate_single_admin(self) -> None:
-        everyone = [self.self_user, *self.users.values()]
-        if self.admin_id not in {user.id for user in everyone}:
-            raise ValueError(
-                f"Administrator '{self.admin_id}' nie istnieje w książce "
-                "adresowej.")
-        admins = [user.id for user in everyone
-                  if user.has_admin_permissions]
-        if len(admins) > 1:
-            raise ValueError(
-                "Administrator jest tylko jeden, a uprawnienia "
-                f"{ROOT_PERMISSION} + {WRITE_EXTERNAL_STORAGE} ma kilku "
-                f"użytkowników: {admins}.")
-        if admins and admins[0] != self.admin_id:
-            raise ValueError(
-                f"Uprawnienia administratora ma {admins[0]}, a admin_id "
-                f"wskazuje {self.admin_id}.")
+        # Właściciel książki rządzi własnym systemem: Armani ma prawdziwy
+        # root, każdy inny użytkownik fakeroot tylko u siebie.
+        owner_permission = (ROOT_PERMISSION
+                            if self.self_user.id == ROOT_USER_ID
+                            else FAKEROOT_PERMISSION)
+        if (not self.self_user.has_owner_permissions
+                or (self.self_user.id == ROOT_USER_ID
+                    and not self.self_user.has_root_permissions)):
+            object.__setattr__(self, "self_user", dataclass_replace(
+                self.self_user,
+                permissions=(owner_permission, WRITE_EXTERNAL_STORAGE)))
+        object.__setattr__(self, "admin_id", self.self_user.id)
+        # Wpis innego użytkownika w tej książce nie może nieść roota ani
+        # fakeroota: każdy rządzi tylko własnym systemem i nie ingeruje
+        # w system innych użytkowników.
+        for user in self.users.values():
+            for permission in (ROOT_PERMISSION, FAKEROOT_PERMISSION):
+                if user.has_permission(permission):
+                    raise ValueError(
+                        f"Użytkownik '{user.id}' ma {permission} "
+                        "w cudzej książce. Armani ma root, każdy inny "
+                        "użytkownik jest fakerootem tylko we własnym "
+                        "systemie i nikt nie może ingerować w system "
+                        "innych użytkowników.")
 
     @property
     def is_self_admin(self) -> bool:
@@ -707,43 +749,16 @@ class AddressBook:
             seen[user.network_id] = user.id
 
     def set_admin(self, user_id: str) -> UserProfile:
-        """
-        Przekazuje administrację innemu użytkownikowi.
+        """Nie ma przekazywania administracji.
 
-        To jedyne dodatkowe prawo administratora: tylko obecny
-        administrator, w swoim systemie, może wskazać następcę.
-        Administrator nie ma dużo większych praw niż reszta i nie może
-        ingerować w książkę ani system innego użytkownika.
+        Armani ma root, każdy inny użytkownik jest fakerootem tylko
+        we własnym systemie, więc nikt nie może ingerować w system
+        innego użytkownika ani przekazać mu swoich uprawnień.
         """
-        if not self.is_self_admin:
-            raise PermissionError(
-                "Administrator jest tylko jeden "
-                f"({self.admin_id}) i tylko on może przekazać "
-                "administrację w swoim systemie.")
-        user_id = user_id.lower()
-        target = self.self_user if user_id == self.self_user.id \
-            else self.get(user_id)
-        if target is None:
-            raise ValueError(
-                f"Użytkownik '{user_id}' nie istnieje w książce "
-                "adresowej.")
-        admin_permissions = (ROOT_PERMISSION, WRITE_EXTERNAL_STORAGE)
-        # Zdejmij uprawnienia z dotychczasowego administratora (ja).
-        object.__setattr__(self, "self_user", dataclass_replace(
-            self.self_user,
-            permissions=tuple(p for p in self.self_user.permissions
-                              if p not in admin_permissions)))
-        if user_id == self.self_user.id:
-            updated = dataclass_replace(
-                self.self_user, permissions=admin_permissions)
-            object.__setattr__(self, "self_user", updated)
-        else:
-            updated = dataclass_replace(
-                target, permissions=admin_permissions)
-            self.users[user_id] = updated
-        object.__setattr__(self, "admin_id", user_id)
-        self._validate_single_admin()
-        return updated
+        raise PermissionError(
+            "Armani ma root, każdy inny użytkownik jest fakerootem "
+            "tylko we własnym systemie; nie ma przekazywania "
+            "administracji.")
 
     @classmethod
     def load(cls, path: str | Path) -> "AddressBook":
@@ -2570,7 +2585,7 @@ def main(argv: list[str] | None = None) -> int:
                              "we własnej książce adresowej")
     parser.add_argument("--set-admin", metavar="ID",
                         help="przekaż administrację użytkownikowi "
-                             "(tylko obecny, jedyny administrator)")
+                             "(każdy jest fakerootem tylko we własnym systemie)")
     parser.add_argument("--self-network-id",
                         help="adres sieciowy właściciela przy tworzeniu "
                              "nowej książki")
@@ -2797,10 +2812,10 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(str(exc)) from exc
 
     if args.generate_token:
-        if not book.self_user.has_admin_permissions:
+        if not book.self_user.has_owner_permissions:
             raise SystemExit(
                 "Token może wygenerować tylko właściciel z uprawnieniami "
-                "ROOT_PERMISSION + WRITE_EXTERNAL_STORAGE.")
+                "ROOT/FAKEROOT_PERMISSION + WRITE_EXTERNAL_STORAGE.")
         updated, token = generate_auth_token(book.self_user)
         book = dataclass_replace(book, self_user=updated)
         book.save(book_path)
