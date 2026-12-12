@@ -402,3 +402,26 @@ do internetu.
 2. Parowanie przez kod QR i wymiana kluczy X25519 zamiast wspólnego hasła.
 3. WebRTC albo serwer przekaźnikowy do rozmów poza siecią lokalną.
 4. Wersja na Androida z fizycznym przyciskiem PTT i obsługą Bluetooth.
+
+## Domyślny głos użytkownika (Fish Audio)
+
+Biblioteka `voice_clone.py` dodaje domyślny głos każdego użytkownika:
+
+- Komenda **`nagraj probke glosu`** jednorazowo aktywuje nagranie próbki
+  (ok. 20 s, program pokazuje tekst do przeczytania). Próbka staje się
+  domyślnym głosem użytkownika, np.
+  `set Armani.voice == {domyślny głos: Armani}`.
+- **Domyślnego głosu nie można zmienić.** Drugie nagranie dla tego
+  samego użytkownika jest odrzucane jeszcze przed nagraniem.
+- Każdy użytkownik nagrywa próbkę sam, na własnym urządzeniu i za
+  własną zgodą. Program nie pobiera próbek od innych użytkowników
+  i nie wysyła próbki do rozmówcy.
+- Komenda `powiedz <tekst>` syntezuje zdanie domyślnym głosem nadawcy
+  przez Fish Audio (model `s3-pro-free`) i nadaje audio zaszyfrowanym
+  kanałem; rozmówca słyszy głos nadawcy, a nie głos systemowy.
+  Bez próbki albo bez klucza działa dawny tryb: tekst + TTS systemowy.
+- Klucz API: zmienna środowiskowa `FISH_API_KEY` (konto fish.audio,
+  sekcja API Keys). Do dekodowania audio na PCM potrzebny jest `ffmpeg`.
+- Próbki leżą w `voice_samples/` i są wykluczone z gita oraz paczek
+  jako dane biometryczne. Lista: `--list-default-voices`,
+  nagranie z CLI: `--record-default-voice`.

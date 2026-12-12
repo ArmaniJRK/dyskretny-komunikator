@@ -72,6 +72,15 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
+from voice_clone import (
+    DEFAULT_SAMPLE_SECONDS,
+    FishAudioVoice,
+    has_default_voice,
+    list_default_voices,
+    load_default_voice,
+    pcm_frames,
+    record_default_voice_once,
+)
 from voice_profiles import (
     DEFAULT_VOICE_THRESHOLD,
     enroll_voice_profile,
@@ -216,7 +225,9 @@ def command_help_text() -> str:
                      f"{COMMAND_DESCRIPTIONS[command]}")
     lines.append("  zadzwon do <uzytkownik>   np. zadzwon do bakita")
     lines.append("  powiedz <tekst>           wyślij tekst, rozmówca "
-                 "usłyszy go przez TTS")
+                 "usłyszy go Twoim domyślnym głosem")
+    lines.append("  nagraj probke glosu       jednorazowe nagranie "
+                 "domyślnego głosu (bez możliwości zmiany)")
     lines.append("  ksiazka                   wejdź do książki adresowej "
                  "(przed połączeniem)")
     lines.append("  w książce: polacz <id> | dodaj <id> [nazwa] [znajomy] |")
@@ -253,6 +264,10 @@ def parse_thought_command(text: str, users=()) -> ParsedCommand | None:
     if not tokens:
         return ParsedCommand("")
     normalized = [normalize_command(token) for token in tokens]
+
+    if normalized[:3] == ["nagraj", "probke", "glosu"] \
+            or normalized == ["nagrajprobkeglosu"]:
+        return ParsedCommand("record_voice_sample")
 
     if normalized[0] in ("powiedz", "mysl", "napisz"):
         message = " ".join(tokens[1:]).strip()
@@ -1286,7 +1301,9 @@ class Communicator:
                  output_device: int | str | None = None,
                  dnd: bool = False,
                  voice_announcement: bool = True,
-                 address_book_path: str | Path | None = None) -> None:
+                 address_book_path: str | Path | None = None,
+                 voice_samples_dir: str | Path = "voice_samples",
+                 sample_seconds: float = DEFAULT_SAMPLE_SECONDS) -> None:
         self.address_book = address_book
         self.address_book_path = address_book_path
         # Egzekwowanie reguły: bez wpisu "znajomy" nie ma połączenia.
@@ -1337,6 +1354,9 @@ class Communicator:
         self._stream_lock = threading.Lock()
         self._ringing_notified_for: str | None = None
         self.voice_announcement = voice_announcement
+        self.voice_samples_dir = voice_samples_dir
+        self.sample_seconds = sample_seconds
+        self.fish_voice = FishAudioVoice()
         self._announced_call_id: str | None = None
         self._send_queue: queue.Queue[bytes] = queue.Queue(maxsize=50)
         self._play_queue: queue.Queue[bytes] = queue.Queue(maxsize=50)
@@ -1403,7 +1423,8 @@ class Communicator:
         print(f"Wybrany znajomy: {peer_user.display_name} ({peer_user.id}).")
 
     def _send_control(self, message_type: str, call_id: str,
-                      text: str | None = None) -> None:
+                      text: str | None = None,
+                      voice: bool = False) -> None:
         message = {
             "type": message_type,
             "call_id": call_id,
@@ -1413,6 +1434,8 @@ class Communicator:
         }
         if text is not None:
             message["text"] = text
+        if voice:
+            message["voice"] = True
         with self._control_lock:
             packet = self.cipher.encrypt_control(
                 self._control_sequence, message)
@@ -1465,18 +1488,72 @@ class Communicator:
             self._send_control("end", call_id)
         print("Połączenie zakończone. Stan: disabled.")
 
+    def record_default_voice(self) -> None:
+        """
+        Komenda "nagraj probke glosu": jednorazowe nagranie próbki
+        własnego głosu. Próbka staje się domyślnym głosem użytkownika
+        bez możliwości zmiany; drugie nagranie jest odrzucane.
+        """
+        me = self.address_book.self_user
+        try:
+            voice = record_default_voice_once(
+                self.voice_samples_dir, user_id=me.id,
+                display_name=me.display_name,
+                seconds=self.sample_seconds,
+                device=self.input_device)
+        except (ValueError, FileNotFoundError) as exc:
+            print(exc)
+            return
+        print(voice.definition())
+        print(f"Domyślny głos zapisany raz na zawsze "
+              f"({voice.duration_seconds:.1f} s). Tym głosem będziesz "
+              "mówić domyślnie; zmiany nie ma.")
+
     def send_text_message(self, text: str) -> None:
         """
-        Wysyła tekst do rozmówcy po akceptacji połączenia; rozmówca
-        zobaczy go i usłyszy przez TTS głosem systemowym. To odpowiednik
-        "myślę do niego, co mam powiedzieć" bez mówienia na głos.
+        Wysyła wiadomość po akceptacji połączenia. Jeśli użytkownik
+        nagrał jednorazową próbkę i ma klucz Fish Audio, rozmówca
+        słyszy zdanie jego własnym domyślnym głosem (audio idzie
+        zaszyfrowanym kanałem). Inaczej: tekst + TTS głosem systemowym.
         """
         if not self.call.audio_allowed or not self.call.call_id:
             print("Brak zaakceptowanego połączenia. Najpierw: "
                   "zadzwon do <znajomy> i poczekaj na akceptację.")
             return
+        me = self.address_book.self_user
+        voice = load_default_voice(self.voice_samples_dir, me.id)
+        if voice is not None and self.fish_voice.available:
+            call_id = self.call.call_id
+            self._send_control("message", call_id, text=text, voice=True)
+            print(f"Ty (domyślny głos {voice.label}): {text}")
+            threading.Thread(target=self._speak_with_default_voice,
+                             args=(text, voice), daemon=True).start()
+            return
+        if voice is None:
+            print("Nie masz jeszcze domyślnego głosu. Nagraj go raz "
+                  "komendą: nagraj probke glosu")
+        elif not self.fish_voice.available:
+            print("Brak klucza Fish Audio (FISH_API_KEY); wysyłam tekst, "
+                  "rozmówca usłyszy go głosem systemowym.")
         self._send_control("message", self.call.call_id, text=text)
         print(f"Ty (tekst/TTS): {text}")
+
+    def _speak_with_default_voice(self, text: str, voice) -> None:
+        """Syntezuje zdanie domyślnym głosem i nadaje ramki PCM."""
+        try:
+            pcm = self.fish_voice.synthesize_pcm16(
+                text, voice, sample_rate=self.config.sample_rate)
+        except ValueError as exc:
+            print(f"\nSynteza domyślnym głosem nieudana: {exc}")
+            return
+        for frame in pcm_frames(pcm, PCM_FRAME_BYTES):
+            if self.stop_event.is_set() or not self.call.audio_allowed:
+                return
+            try:
+                self._send_queue.put(frame, timeout=5)
+            except queue.Full:
+                return
+            time.sleep(FRAME_MS / 1000)
 
     def toggle_dnd(self) -> None:
         availability = self.call.toggle_dnd()
@@ -1521,9 +1598,11 @@ class Communicator:
             if self.call.audio_allowed and call_id == self.call.call_id:
                 text = str(message.get("text", ""))[:500]
                 if text:
+                    spoken = bool(message.get("voice"))
+                    label = ("domyślny głos" if spoken else "tekst/TTS")
                     print(f"\n{self.peer_user.display_name} "
-                          f"(tekst/TTS): {text}")
-                    if self.voice_announcement:
+                          f"({label}): {text}")
+                    if self.voice_announcement and not spoken:
                         threading.Thread(
                             target=speak_announcement, args=(text,),
                             daemon=True).start()
@@ -1789,6 +1868,8 @@ class Communicator:
                 self._book_command(parsed)
             elif command == "say":
                 self.send_text_message(parsed.text or "")
+            elif command == "record_voice_sample":
+                self.record_default_voice()
             elif command == "c":
                 if parsed.target_id:
                     try:
@@ -1934,6 +2015,10 @@ def self_test() -> None:
         ParsedCommand("say", text="cześć, tu Armani")
     # Tryb książki: ksiazka -> polacz/dodaj/usun/dodaj adres -> wyjdz.
     assert parse_thought_command("ksiazka") == ParsedCommand("book")
+    assert parse_thought_command("nagraj probke glosu") == \
+        ParsedCommand("record_voice_sample")
+    assert parse_thought_command("nagraj próbkę głosu") == \
+        ParsedCommand("record_voice_sample")
     assert parse_thought_command("wyjdz") == ParsedCommand("exit_book")
     assert parse_thought_command("dodaj zofia Zofia znajomy") == \
         ParsedCommand("add_user", target_id="zofia", text="Zofia",
@@ -2111,6 +2196,18 @@ def main(argv: list[str] | None = None) -> int:
                         help="uprawnienia właściciela przy tworzeniu "
                              "książki, np. "
                              "ROOT_PERMISSION,WRITE_EXTERNAL_STORAGE")
+    parser.add_argument("--record-default-voice", action="store_true",
+                        help="jednorazowo nagraj próbkę własnego głosu; "
+                             "stanie się domyślnym głosem bez "
+                             "możliwości zmiany")
+    parser.add_argument("--list-default-voices", action="store_true",
+                        help="pokaż zapisane domyślne głosy użytkowników")
+    parser.add_argument("--voice-samples-dir", default="voice_samples",
+                        help="katalog jednorazowych próbek głosu "
+                             "(domyślnie voice_samples)")
+    parser.add_argument("--sample-seconds", type=float,
+                        default=DEFAULT_SAMPLE_SECONDS,
+                        help="długość nagrania próbki głosu w sekundach")
     parser.add_argument("--list-devices", action="store_true",
                         help="pokaż urządzenia audio i zakończ")
     parser.add_argument("--self-test", action="store_true",
@@ -2209,6 +2306,36 @@ def main(argv: list[str] | None = None) -> int:
         except (ValueError, PermissionError) as exc:
             raise SystemExit(str(exc)) from exc
         print_users(book)
+        return 0
+
+    if args.list_default_voices:
+        voices = list_default_voices(args.voice_samples_dir)
+        if not voices:
+            print("Brak domyślnych głosów. Nagraj swój raz komendą "
+                  "\"nagraj probke glosu\" albo flagą "
+                  "--record-default-voice.")
+        for voice in voices:
+            print(f"{voice.definition()}  "
+                  f"[immutable=true, próbka "
+                  f"{voice.duration_seconds:.1f} s, {voice.created_at}]")
+        return 0
+
+    if args.record_default_voice:
+        me = book.self_user
+        try:
+            voice = record_default_voice_once(
+                args.voice_samples_dir, user_id=me.id,
+                display_name=me.display_name,
+                seconds=args.sample_seconds,
+                device=(int(args.input_device)
+                        if args.input_device
+                        and args.input_device.isdigit()
+                        else args.input_device))
+        except (ValueError, FileNotFoundError) as exc:
+            raise SystemExit(str(exc)) from exc
+        print(voice.definition())
+        print("Domyślny głos zapisany raz na zawsze. Tym głosem "
+              "będziesz mówić domyślnie; zmiany nie ma.")
         return 0
 
     if args.list_voice_profiles:
@@ -2312,6 +2439,8 @@ def main(argv: list[str] | None = None) -> int:
             dnd=args.dnd,
             voice_announcement=not args.no_voice_announcement,
             address_book_path=book_path,
+            voice_samples_dir=args.voice_samples_dir,
+            sample_seconds=args.sample_seconds,
         )
     except (PermissionError, ValueError) as exc:
         raise SystemExit(str(exc)) from exc
