@@ -876,6 +876,23 @@ SPAM_WORD_LIMIT = 3          # tyle powtórzeń tego samego słowa = spam
 SPAM_WINDOW_SECONDS = 180.0  # w takim oknie czasu (3 minuty)
 SPAM_KICK_SECONDS = 180.0    # tyle trwa kick (brak ponownego połączenia)
 
+# Frazy szczególnie uwzględnione w antyspamie. Gwiazdka działa jak
+# wildcard: "*paweł*" = słowo zawierające "pawel" (np. Paweł),
+# "przypał*" = słowo zaczynające się od "przypal", "*dziwk*" = słowo
+# zawierające "dziwk" (dziwka, dziwki...). Frazy wielowyrazowe
+# ("nie ma pieniędzy", "nie wierzę") są wykrywane jako całość.
+# Każde wystąpienie frazy liczy się tak samo jak powtórzenie słowa:
+# 3 wystąpienia w ciągu 3 minut = kick.
+WATCHED_PHRASES: tuple[str, ...] = (
+    "dokładnie",
+    "skurwysyn",
+    "*paweł*",
+    "*nie ma pieniędzy*",
+    "*nie wierzę*",
+    "przypał*",
+    "*dziwk*",
+)
+
 
 @dataclass(frozen=True)
 class SpamVerdict:
@@ -899,12 +916,37 @@ class SpamGuard:
 
     def __init__(self, limit: int = SPAM_WORD_LIMIT,
                  window_seconds: float = SPAM_WINDOW_SECONDS,
-                 kick_seconds: float = SPAM_KICK_SECONDS) -> None:
+                 kick_seconds: float = SPAM_KICK_SECONDS,
+                 watched_phrases: tuple[str, ...] = WATCHED_PHRASES
+                 ) -> None:
         self.limit = limit
         self.window_seconds = window_seconds
         self.kick_seconds = kick_seconds
+        self.watched_phrases = watched_phrases
+        self._phrase_patterns = [
+            (phrase, self._compile_phrase(phrase))
+            for phrase in watched_phrases]
         self._word_times: dict[str, dict[str, list[float]]] = {}
         self._kicked_until: dict[str, float] = {}
+
+    @staticmethod
+    def _compile_phrase(phrase: str) -> re.Pattern:
+        """Fraza z wildcardami -> regex na znormalizowanym tekście."""
+        parts = []
+        for chunk in phrase.split("*"):
+            words = [normalize_command(token)
+                     for token in chunk.split()]
+            parts.append(" ".join(re.escape(word) for word in words))
+        pattern = "[a-z0-9]*".join(parts)
+        return re.compile(r"(?<![a-z0-9])" + pattern + r"(?![a-z0-9])")
+
+    def watched_phrase_hits(self, text: str) -> list[str]:
+        """Frazy z listy szczególnej występujące w tekście."""
+        normalized = " ".join(self.words_of(text))
+        hits = []
+        for phrase, pattern in self._phrase_patterns:
+            hits.extend([phrase] * len(pattern.findall(normalized)))
+        return hits
 
     @staticmethod
     def words_of(text: str) -> list[str]:
@@ -920,7 +962,11 @@ class SpamGuard:
         now = time.monotonic() if now is None else now
         per_word = self._word_times.setdefault(user_id, {})
         verdict = SpamVerdict(False)
-        for word in self.words_of(text):
+        # Frazy szczególnie uwzględnione liczą się jako osobne jednostki,
+        # także gdy są wielowyrazowe albo mają wildcardy.
+        units = self.words_of(text) + [
+            f"fraza:{phrase}" for phrase in self.watched_phrase_hits(text)]
+        for word in units:
             times = [t for t in per_word.get(word, [])
                      if now - t < self.window_seconds]
             times.append(now)
@@ -2113,6 +2159,20 @@ def self_test() -> None:
     guard.kick("jan", now=179)
     assert guard.is_kicked("jan", now=200)
     assert not guard.is_kicked("jan", now=400)
+    # Frazy szczególnie uwzględnione, z wildcardami i wielowyrazowe.
+    guard3 = SpamGuard()
+    assert guard3.watched_phrase_hits("dokładnie tak") == ["dokładnie"]
+    assert guard3.watched_phrase_hits("Paweł dzwoni") == ["*paweł*"]
+    assert guard3.watched_phrase_hits("nie ma pieniędzy") == \
+        ["*nie ma pieniędzy*"]
+    assert guard3.watched_phrase_hits("nie wierzę w to") == \
+        ["*nie wierzę*"]
+    assert guard3.watched_phrase_hits("przypału nie było") == ["przypał*"]
+    assert guard3.watched_phrase_hits("dziwki") == ["*dziwk*"]
+    assert guard3.watched_phrase_hits("skurwysyn") == ["skurwysyn"]
+    guard3.feed("jan", "nie ma pieniędzy", now=0)
+    guard3.feed("jan", "nie ma pieniędzy", now=60)
+    assert guard3.feed("jan", "nie ma pieniędzy", now=120).is_spam
     # Poza oknem czasu powtórzenia się nie sumują.
     guard2 = SpamGuard()
     guard2.feed("ewa", "hej", now=0)

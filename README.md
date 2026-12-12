@@ -445,3 +445,11 @@ powiedziane na głos, gdy przyszłe rozpoznawanie mowy przekaże je przez
   `--spam-window-seconds` (domyślnie 180), `--spam-kick-seconds`
   (domyślnie 180). Uwaga: limit 3 jest ostry — w normalnej rozmowie
   słowo takie jak „nie” łatwo powtórzyć 3 razy w 3 minuty.
+- Frazy szczególnie uwzględnione w antyspamie (`WATCHED_PHRASES`):
+  `dokładnie`, `skurwysyn`, `*paweł*`, `*nie ma pieniędzy*`,
+  `*nie wierzę*`, `przypał*`, `*dziwk*`. Gwiazdka to wildcard
+  (`*paweł*` = słowo zawierające „pawel”, `przypał*` = słowo
+  zaczynające się od „przypal”, `*dziwk*` = słowo zawierające
+  „dziwk”), a frazy wielowyrazowe są wykrywane jako całość.
+  Każde wystąpienie takiej frazy liczy się do limitu tak samo jak
+  powtórzenie słowa: 3 wystąpienia w ciągu 3 minut = kick.

@@ -59,3 +59,28 @@ class SpamGuardTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WatchedPhraseTests(unittest.TestCase):
+    def setUp(self):
+        self.guard = SpamGuard()
+
+    def test_watched_phrases_detected(self):
+        cases = {
+            "dokładnie tak": ["dokładnie"],
+            "skurwysyn": ["skurwysyn"],
+            "Paweł dzwoni": ["*paweł*"],
+            "nie ma pieniędzy": ["*nie ma pieniędzy*"],
+            "nie wierzę w to": ["*nie wierzę*"],
+            "przypału nie było": ["przypał*"],
+            "dziwki": ["*dziwk*"],
+        }
+        for text, expected in cases.items():
+            self.assertEqual(self.guard.watched_phrase_hits(text), expected)
+
+    def test_watched_phrase_repeated_3_times_is_spam(self):
+        guard = SpamGuard()
+        guard.feed("jan", "nie ma pieniędzy", now=0)
+        guard.feed("jan", "nie ma pieniędzy", now=60)
+        verdict = guard.feed("jan", "nie ma pieniędzy", now=120)
+        self.assertTrue(verdict.is_spam)
