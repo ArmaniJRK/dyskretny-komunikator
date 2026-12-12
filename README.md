@@ -210,7 +210,7 @@ Sterowanie w terminalu — litera albo krótka komenda-alias
 są gotowe pod przyszłe rozpoznawanie mowy z mikrofonu):
 
 ```text
-c + Enter  /  polacz2user   inicjuj połączenie ze znajomym
+c + Enter  /  polacz z ...USER   inicjuj połączenie ze znajomym
 a + Enter  /  odbierz       akceptuj połączenie przychodzące
 r + Enter  /  odrzuć        odrzuć połączenie przychodzące
 e + Enter  /  rozlacz       zakończ połączenie
