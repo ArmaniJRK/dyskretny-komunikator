@@ -863,6 +863,90 @@ class CallState(str, Enum):
     CONNECTED = "connected"  # połączenie zaakceptowane, audio dozwolone
 
 
+# ---------------------------------------------------------------------------
+# Antyspam: analiza powiedzianych/napisanych słów
+# ---------------------------------------------------------------------------
+# Reguła: jeśli ten sam użytkownik powie/napisze to samo słowo
+# wielokrotnie w krótkim czasie (domyślnie 3 razy w ciągu 3 minut),
+# jest kickowany z połączenia. Analizowane są słowa z wiadomości
+# tekstowych (powiedz) oraz słowa z rozpoznawania mowy, gdy ASR
+# przekaże je przez feed_spoken_words().
+
+SPAM_WORD_LIMIT = 3          # tyle powtórzeń tego samego słowa = spam
+SPAM_WINDOW_SECONDS = 180.0  # w takim oknie czasu (3 minuty)
+SPAM_KICK_SECONDS = 180.0    # tyle trwa kick (brak ponownego połączenia)
+
+
+@dataclass(frozen=True)
+class SpamVerdict:
+    """Wynik analizy słów: czy to spam i które słowo go wywołało."""
+
+    is_spam: bool
+    word: str | None = None
+    count: int = 0
+
+
+class SpamGuard:
+    """
+    Liczy powtórzenia słów każdego użytkownika w oknie czasu.
+
+    feed(user_id, text) analizuje napisane/powiedziane słowa i zwraca
+    SpamVerdict. Spam jest, gdy jedno słowo wystąpi co najmniej
+    `limit` razy w ciągu ostatnich `window_seconds`. Po kicku licznik
+    użytkownika jest czyszczony, a kick trwa `kick_seconds`.
+    limit=0 wyłącza antyspam.
+    """
+
+    def __init__(self, limit: int = SPAM_WORD_LIMIT,
+                 window_seconds: float = SPAM_WINDOW_SECONDS,
+                 kick_seconds: float = SPAM_KICK_SECONDS) -> None:
+        self.limit = limit
+        self.window_seconds = window_seconds
+        self.kick_seconds = kick_seconds
+        self._word_times: dict[str, dict[str, list[float]]] = {}
+        self._kicked_until: dict[str, float] = {}
+
+    @staticmethod
+    def words_of(text: str) -> list[str]:
+        """Słowa znormalizowane tak jak komendy (bez ogonków i znaków)."""
+        return [word for word in
+                (normalize_command(token) for token in text.split())
+                if word]
+
+    def feed(self, user_id: str, text: str,
+             now: float | None = None) -> SpamVerdict:
+        if self.limit <= 0:
+            return SpamVerdict(False)
+        now = time.monotonic() if now is None else now
+        per_word = self._word_times.setdefault(user_id, {})
+        verdict = SpamVerdict(False)
+        for word in self.words_of(text):
+            times = [t for t in per_word.get(word, [])
+                     if now - t < self.window_seconds]
+            times.append(now)
+            per_word[word] = times
+            if len(times) >= self.limit and not verdict.is_spam:
+                verdict = SpamVerdict(True, word=word, count=len(times))
+        return verdict
+
+    def kick(self, user_id: str, now: float | None = None) -> float:
+        """Kickuje użytkownika; zwraca moment końca kicka."""
+        now = time.monotonic() if now is None else now
+        self._kicked_until[user_id] = now + self.kick_seconds
+        self._word_times.pop(user_id, None)
+        return self._kicked_until[user_id]
+
+    def is_kicked(self, user_id: str,
+                  now: float | None = None) -> bool:
+        now = time.monotonic() if now is None else now
+        return now < self._kicked_until.get(user_id, 0.0)
+
+    def kick_remaining_seconds(self, user_id: str,
+                               now: float | None = None) -> float:
+        now = time.monotonic() if now is None else now
+        return max(0.0, self._kicked_until.get(user_id, 0.0) - now)
+
+
 @dataclass
 class CallManager:
     """
@@ -1303,7 +1387,10 @@ class Communicator:
                  voice_announcement: bool = True,
                  address_book_path: str | Path | None = None,
                  voice_samples_dir: str | Path = "voice_samples",
-                 sample_seconds: float = DEFAULT_SAMPLE_SECONDS) -> None:
+                 sample_seconds: float = DEFAULT_SAMPLE_SECONDS,
+                 spam_limit: int = SPAM_WORD_LIMIT,
+                 spam_window_seconds: float = SPAM_WINDOW_SECONDS,
+                 spam_kick_seconds: float = SPAM_KICK_SECONDS) -> None:
         self.address_book = address_book
         self.address_book_path = address_book_path
         # Egzekwowanie reguły: bez wpisu "znajomy" nie ma połączenia.
@@ -1357,6 +1444,9 @@ class Communicator:
         self.voice_samples_dir = voice_samples_dir
         self.sample_seconds = sample_seconds
         self.fish_voice = FishAudioVoice()
+        self.spam_guard = SpamGuard(limit=spam_limit,
+                                    window_seconds=spam_window_seconds,
+                                    kick_seconds=spam_kick_seconds)
         self._announced_call_id: str | None = None
         self._send_queue: queue.Queue[bytes] = queue.Queue(maxsize=50)
         self._play_queue: queue.Queue[bytes] = queue.Queue(maxsize=50)
@@ -1521,6 +1611,13 @@ class Communicator:
                   "zadzwon do <znajomy> i poczekaj na akceptację.")
             return
         me = self.address_book.self_user
+        own = self.spam_guard.feed(me.id, text)
+        if own.is_spam:
+            print(f"Antyspam: słowo {own.word!r} powtórzone "
+                  f"{own.count} razy w ciągu "
+                  f"{self.spam_guard.window_seconds:.0f} s. "
+                  "Wiadomość zablokowana.")
+            return
         voice = load_default_voice(self.voice_samples_dir, me.id)
         if voice is not None and self.fish_voice.available:
             call_id = self.call.call_id
@@ -1555,6 +1652,27 @@ class Communicator:
                 return
             time.sleep(FRAME_MS / 1000)
 
+    def kick_peer_for_spam(self, verdict: SpamVerdict) -> None:
+        """Kickuje rozmówcę z połączenia za spamowanie słowem."""
+        self.spam_guard.kick(self.peer_user.id)
+        print(f"\nAntyspam: {self.peer_user.display_name} "
+              f"({self.peer_user.id}) powtórzył(a) słowo "
+              f"{verdict.word!r} {verdict.count} razy w ciągu "
+              f"{self.spam_guard.window_seconds:.0f} s. Kick z "
+              f"połączenia na {self.spam_guard.kick_seconds:.0f} s.")
+        self.end_call()
+
+    def feed_spoken_words(self, user_id: str, text: str) -> bool:
+        """
+        Analiza słów powiedzianych na głos (z przyszłego ASR).
+        Zwraca True, gdy rozmówca został kickowany za spam.
+        """
+        verdict = self.spam_guard.feed(user_id, text)
+        if verdict.is_spam and user_id == self.peer_user.id:
+            self.kick_peer_for_spam(verdict)
+            return True
+        return False
+
     def toggle_dnd(self) -> None:
         availability = self.call.toggle_dnd()
         print(f"Tryb: {availability.label_pl}. "
@@ -1573,6 +1691,14 @@ class Communicator:
         call_id = message["call_id"]
 
         if message_type == "invite":
+            if self.spam_guard.is_kicked(self.peer_user.id):
+                remaining = self.spam_guard.kick_remaining_seconds(
+                    self.peer_user.id)
+                print(f"\nOdrzucono połączenie od "
+                      f"{self.peer_user.display_name}: kick za spam, "
+                      f"zostało {remaining:.0f} s.")
+                self._send_control("busy", call_id)
+                return
             action = self.call.on_invite(call_id)
             if action == "ring":
                 print(f"\n\a{incoming_call_announcement(self.peer_user)}")
@@ -1597,7 +1723,10 @@ class Communicator:
         elif message_type == "message":
             if self.call.audio_allowed and call_id == self.call.call_id:
                 text = str(message.get("text", ""))[:500]
-                if text:
+                verdict = self.spam_guard.feed(self.peer_user.id, text)
+                if verdict.is_spam:
+                    self.kick_peer_for_spam(verdict)
+                elif text:
                     spoken = bool(message.get("voice"))
                     label = ("domyślny głos" if spoken else "tekst/TTS")
                     print(f"\n{self.peer_user.display_name} "
@@ -1975,6 +2104,21 @@ def self_test() -> None:
     assert manager.end() == "call-1"
     assert manager.state is CallState.IDLE
 
+    # Antyspam: to samo słowo 3 razy w ciągu 3 minut = kick.
+    guard = SpamGuard()
+    assert not guard.feed("jan", "cześć", now=0).is_spam
+    assert not guard.feed("jan", "cześć", now=60).is_spam
+    verdict = guard.feed("jan", "CZEŚĆ!", now=179)
+    assert verdict.is_spam and verdict.word == "czesc"
+    guard.kick("jan", now=179)
+    assert guard.is_kicked("jan", now=200)
+    assert not guard.is_kicked("jan", now=400)
+    # Poza oknem czasu powtórzenia się nie sumują.
+    guard2 = SpamGuard()
+    guard2.feed("ewa", "hej", now=0)
+    guard2.feed("ewa", "hej", now=100)
+    assert not guard2.feed("ewa", "hej", now=400).is_spam
+
     caller = CallManager(peer_id="jan")
     call_id = caller.initiate(now=200.0)
     assert caller.state is CallState.CALLING
@@ -2208,6 +2352,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--sample-seconds", type=float,
                         default=DEFAULT_SAMPLE_SECONDS,
                         help="długość nagrania próbki głosu w sekundach")
+    parser.add_argument("--spam-limit", type=int,
+                        default=SPAM_WORD_LIMIT,
+                        help="powtórzeń tego samego słowa = spam "
+                             "(domyślnie 3, 0 wyłącza antyspam)")
+    parser.add_argument("--spam-window-seconds", type=float,
+                        default=SPAM_WINDOW_SECONDS,
+                        help="okno czasu antyspamu w sekundach "
+                             "(domyślnie 180 = 3 minuty)")
+    parser.add_argument("--spam-kick-seconds", type=float,
+                        default=SPAM_KICK_SECONDS,
+                        help="czas kicka za spam w sekundach "
+                             "(domyślnie 180)")
     parser.add_argument("--list-devices", action="store_true",
                         help="pokaż urządzenia audio i zakończ")
     parser.add_argument("--self-test", action="store_true",
@@ -2441,6 +2597,9 @@ def main(argv: list[str] | None = None) -> int:
             address_book_path=book_path,
             voice_samples_dir=args.voice_samples_dir,
             sample_seconds=args.sample_seconds,
+            spam_limit=args.spam_limit,
+            spam_window_seconds=args.spam_window_seconds,
+            spam_kick_seconds=args.spam_kick_seconds,
         )
     except (PermissionError, ValueError) as exc:
         raise SystemExit(str(exc)) from exc

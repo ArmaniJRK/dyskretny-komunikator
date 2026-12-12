@@ -425,3 +425,23 @@ Biblioteka `voice_clone.py` dodaje domyślny głos każdego użytkownika:
 - Próbki leżą w `voice_samples/` i są wykluczone z gita oraz paczek
   jako dane biometryczne. Lista: `--list-default-voices`,
   nagranie z CLI: `--record-default-voice`.
+
+## Antyspam: kick za powtarzanie słowa
+
+Program analizuje napisane słowa z wiadomości `powiedz` (oraz słowa
+powiedziane na głos, gdy przyszłe rozpoznawanie mowy przekaże je przez
+`feed_spoken_words()`):
+
+- Jeśli ten sam użytkownik powie/napisze **to samo słowo 3 razy
+  w ciągu 3 minut**, jest **kickowany z połączenia**: połączenie się
+  kończy, a przez kolejne 3 minuty jego próby połączenia są odrzucane
+  (busy) bez dzwonka.
+- Słowa są normalizowane (wielkość liter, polskie znaki i interpunkcja
+  nie mają znaczenia), licznik każdego użytkownika jest osobny,
+  a powtórzenia starsze niż okno czasu nie sumują się.
+- Własne wiadomości też są analizowane: spamująca wiadomość jest
+  blokowana przed wysłaniem.
+- Ustawienia: `--spam-limit` (domyślnie 3, `0` wyłącza antyspam),
+  `--spam-window-seconds` (domyślnie 180), `--spam-kick-seconds`
+  (domyślnie 180). Uwaga: limit 3 jest ostry — w normalnej rozmowie
+  słowo takie jak „nie” łatwo powtórzyć 3 razy w 3 minuty.
