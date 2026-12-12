@@ -453,3 +453,18 @@ powiedziane na głos, gdy przyszłe rozpoznawanie mowy przekaże je przez
   „dziwk”), a frazy wielowyrazowe są wykrywane jako całość.
   Każde wystąpienie takiej frazy liczy się do limitu tak samo jak
   powtórzenie słowa: 3 wystąpienia w ciągu 3 minut = kick.
+
+## Definicje zbiorcze: wszyscy i nikt
+
+- **`all` = wszyscy**: wszyscy aktywni znajomi z książki adresowej
+  (`relation="friend"`, `enabled=true`). Kontakty i zablokowani nie
+  są uwzględniani — reguła połączeń tylko ze znajomymi obowiązuje dalej.
+- **`noone` = nikt**: pusty zbiór, brak połączenia z kimkolwiek.
+- Użycie: `--user all`, `--user noone` oraz komendy `polacz all`
+  i `polacz noone` (także `zadzwon do all`).
+- `polacz all` dzwoni **kolejno** do każdego znajomego: po odrzuceniu,
+  zajętości, braku odpowiedzi albo zakończeniu rozmowy przez drugą
+  stronę program przechodzi do następnego. Komenda `rozlacz`
+  przerywa całą kolejkę.
+- `all` i `noone` to zarezerwowane identyfikatory: nie można dodać
+  użytkownika o takim id.

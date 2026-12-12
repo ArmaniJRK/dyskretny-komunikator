@@ -119,6 +119,16 @@ KDF_ITERATIONS = 600_000
 USER_ID_BYTES = 16
 USER_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,15}$")
 
+# Definicje zbiorcze użytkowników:
+#   all   = wszyscy (wszyscy aktywni znajomi z książki adresowej)
+#   noone = nikt (pusty zbiór, brak połączenia z kimkolwiek)
+# To zarezerwowane identyfikatory: nie można dodać użytkownika
+# o id "all" ani "noone". Użycie: --user all, --user noone,
+# komendy "polacz all" i "polacz noone".
+USER_ALL = "all"      # wszyscy
+USER_NOONE = "noone"  # nikt
+RESERVED_USER_IDS = frozenset({USER_ALL, USER_NOONE})
+
 # magic | wersja | rodzaj | nadawca | adres sieciowy | sesja | numer | czas
 # | długość payloadu
 HEADER = struct.Struct("!4sBB16s45s8sIQH")
@@ -132,7 +142,7 @@ class ChannelConfig:
     channels: int = CHANNELS
     frame_ms: int = FRAME_MS
     jitter_packets: int = 5       # ok. 100 ms tolerancji na zmianę kolejności
-    vad_threshold: float = 0.0    # 0 = VAD wyłączony; typowo 300-1200
+    vad_threshold: float = 600.0  # domyślny próg VAD; 0 = wyłączony
 
 
 @dataclass(frozen=True)
@@ -224,6 +234,10 @@ def command_help_text() -> str:
         lines.append(f"  {key:<6} / {aliases[0]:<12} "
                      f"{COMMAND_DESCRIPTIONS[command]}")
     lines.append("  zadzwon do <uzytkownik>   np. zadzwon do bakita")
+    lines.append("  polacz all                wszyscy: dzwoni kolejno "
+                 "do wszystkich znajomych")
+    lines.append("  polacz noone              nikt: brak połączenia "
+                 "z kimkolwiek")
     lines.append("  powiedz <tekst>           wyślij tekst, rozmówca "
                  "usłyszy go Twoim domyślnym głosem")
     lines.append("  nagraj probke glosu       jednorazowe nagranie "
@@ -698,11 +712,29 @@ class AddressBook:
     def friends(self) -> list[UserProfile]:
         return [u for u in self.users.values() if u.can_connect]
 
+    def resolve_selection(self, selector: str) -> list[UserProfile]:
+        """
+        Rozwija definicję użytkownika na listę znajomych:
+          "all"   -> wszyscy aktywni znajomi (wszyscy),
+          "noone" -> pusta lista (nikt),
+          inne id -> jeden znajomy (reguła książki adresowej).
+        """
+        selector = selector.lower()
+        if selector == USER_ALL:
+            return self.friends()
+        if selector == USER_NOONE:
+            return []
+        return [self.require_friend(selector)]
+
     # -- swobodne dodawanie i usuwanie użytkowników -------------------------
 
     def add_user(self, user: UserProfile, *, replace: bool = False
                  ) -> UserProfile:
         """Dodaje użytkownika; istniejącego nadpisuje tylko z replace=True."""
+        if user.id in RESERVED_USER_IDS:
+            raise ValueError(
+                f"Id '{user.id}' jest zarezerwowane: all = wszyscy, "
+                "noone = nikt. Wybierz inne id użytkownika.")
         if user.id == self.self_user.id:
             raise ValueError("Nie można dodać właściciela książki "
                              "adresowej jako kontaktu.")
@@ -1490,6 +1522,7 @@ class Communicator:
         self.voice_samples_dir = voice_samples_dir
         self.sample_seconds = sample_seconds
         self.fish_voice = FishAudioVoice()
+        self.call_queue: list[str] = []  # kolejka dla "polacz all"
         self.spam_guard = SpamGuard(limit=spam_limit,
                                     window_seconds=spam_window_seconds,
                                     kick_seconds=spam_kick_seconds)
@@ -1581,6 +1614,41 @@ class Communicator:
         except OSError as exc:
             print(f"\nBłąd wysyłania komunikatu: {exc}", file=sys.stderr)
 
+    def call_all_friends(self) -> None:
+        """
+        Komenda "polacz all": dzwoni kolejno do wszystkich aktywnych
+        znajomych. Po odrzuceniu, zajętości, braku odpowiedzi albo
+        zakończeniu rozmowy przez drugą stronę program przechodzi
+        do następnego znajomego. Komenda rozlacz przerywa całą kolejkę.
+        """
+        friends = self.address_book.friends()
+        if not friends:
+            print("Wszyscy (all): brak aktywnych znajomych w książce "
+                  "adresowej, nie ma do kogo dzwonić.")
+            return
+        self.call_queue = [user.id for user in friends]
+        print("Wszyscy (all): dzwonię kolejno do "
+              + ", ".join(user.id for user in friends) + ".")
+        self._advance_call_queue()
+
+    def call_noone(self) -> None:
+        """Komenda "polacz noone": nikt, brak połączenia z kimkolwiek."""
+        self.call_queue = []
+        print("Nikt (noone): brak połączenia z kimkolwiek. "
+              "Stan: disabled.")
+
+    def _advance_call_queue(self) -> None:
+        if not self.call_queue:
+            return
+        next_id = self.call_queue.pop(0)
+        try:
+            self.switch_peer(next_id)
+        except (PermissionError, RuntimeError, ValueError) as exc:
+            print(exc)
+            self._advance_call_queue()
+            return
+        self.initiate_call()
+
     def initiate_call(self) -> None:
         """Inicjuj połączenie ze znajomym (dostępne dla każdego)."""
         try:
@@ -1616,6 +1684,7 @@ class Communicator:
     def end_call(self, *, notify: bool = True) -> None:
         """Zakończ połączenie w dowolnym stanie (dostępne dla każdego)."""
         call_id = self.call.end()
+        self.call_queue = []  # rozlacz przerywa też kolejkę "all"
         self.transmitting.clear()
         if call_id is None:
             print("Brak aktywnego połączenia. Stan: disabled.")
@@ -1789,6 +1858,7 @@ class Communicator:
                          "end": "zakończył(a) połączenie"}[message_type]
                 print(f"\n{self.peer_user.display_name} {label}. "
                       "Stan: disabled.")
+                self._advance_call_queue()  # następny z "polacz all"
 
     def _signaling_loop(self) -> None:
         """Retransmisja zaproszenia i timeout dzwonienia."""
@@ -1798,6 +1868,7 @@ class Communicator:
                 self.transmitting.clear()
                 print("\nBrak odpowiedzi — połączenie wygasło. "
                       "Stan: disabled.")
+                self._advance_call_queue()  # następny z "polacz all"
             if self.call.state is CallState.CALLING and self.call.call_id:
                 now = time.monotonic()
                 if now - last_invite >= 2.0:
@@ -2046,7 +2117,13 @@ class Communicator:
             elif command == "record_voice_sample":
                 self.record_default_voice()
             elif command == "c":
-                if parsed.target_id:
+                if parsed.target_id == USER_NOONE:
+                    book_mode.exit()
+                    self.call_noone()
+                elif parsed.target_id == USER_ALL:
+                    book_mode.exit()
+                    self.call_all_friends()
+                elif parsed.target_id:
                     try:
                         self.switch_peer(parsed.target_id)
                     except (PermissionError, RuntimeError,
@@ -2149,6 +2226,17 @@ def self_test() -> None:
     assert manager.audio_allowed and not manager.should_ring
     assert manager.end() == "call-1"
     assert manager.state is CallState.IDLE
+
+    # Definicje zbiorcze: all = wszyscy znajomi, noone = nikt.
+    assert [u.id for u in book.resolve_selection("all")] == ["bakita", "jan"]
+    assert book.resolve_selection("noone") == []
+    assert [u.id for u in book.resolve_selection("jan")] == ["jan"]
+    try:
+        book.add_user(UserProfile(id="all", display_name="Wszyscy", relation=Relation.FRIEND))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Zarezerwowane id 'all' nie zostało odrzucone")
 
     # Antyspam: to samo słowo 3 razy w ciągu 3 minut = kick.
     guard = SpamGuard()
@@ -2313,7 +2401,7 @@ def main(argv: list[str] | None = None) -> int:
                              "adresowej albo zmienna COMMUNICATOR_PASSPHRASE")
     parser.add_argument("--input-device", help="numer lub nazwa mikrofonu")
     parser.add_argument("--output-device", help="numer lub nazwa słuchawki")
-    parser.add_argument("--vad-threshold", type=float, default=0.0,
+    parser.add_argument("--vad-threshold", type=float, default=600.0,
                         help="próg VAD, np. 600; 0 wyłącza VAD")
     parser.add_argument("--always-on", action="store_true",
                         help="nadawanie PTT włączone od razu po akceptacji "
@@ -2626,10 +2714,16 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("podaj --user ID_ZNAJOMEGO z książki adresowej "
                      "(albo użyj --list-users / --self-test)")
 
+    selection = None
     try:
-        peer_user = book.require_friend(args.user)
+        selection = book.resolve_selection(args.user)
     except PermissionError as exc:
         raise SystemExit(str(exc)) from exc
+    if not selection:
+        print("Nikt (noone): brak połączenia z kimkolwiek. "
+              "Stan: disabled.")
+        return 0
+    peer_user = selection[0]
 
     passphrase = (args.passphrase
                   or os.environ.get("COMMUNICATOR_PASSPHRASE"))
@@ -2663,7 +2757,14 @@ def main(argv: list[str] | None = None) -> int:
         )
     except (PermissionError, ValueError) as exc:
         raise SystemExit(str(exc)) from exc
-    communicator.run(always_on=args.always_on, auto_call=args.call)
+    if args.user.lower() == USER_ALL:
+        # Wszyscy: kolejka pozostałych znajomych po pierwszym.
+        communicator.call_queue = [user.id for user in selection[1:]]
+        print("Wszyscy (all): dzwonię kolejno do "
+              + ", ".join(user.id for user in selection) + ".")
+    communicator.run(always_on=args.always_on,
+                     auto_call=args.call
+                     or args.user.lower() == USER_ALL)
     return 0
 
 
