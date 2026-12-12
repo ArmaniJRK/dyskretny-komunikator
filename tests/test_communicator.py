@@ -1,3 +1,5 @@
+import dataclasses
+import json
 import sys
 import tempfile
 import unittest
@@ -21,7 +23,11 @@ from communicator import (  # noqa: E402
     ReplayWindow,
     UserProfile,
     VoicePacket,
+    auto_login,
     example_address_book,
+    generate_auth_token,
+    save_session,
+    verify_auth_token,
     incoming_call_announcement,
     main,
     ParsedCommand,
@@ -573,3 +579,42 @@ class AudioHelperTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AuthTokenTests(unittest.TestCase):
+    def _book(self):
+        return AddressBook(
+            self_user=UserProfile(
+                id="armani", display_name="Armani", relation=Relation.SELF,
+                permissions=(ROOT_PERMISSION, WRITE_EXTERNAL_STORAGE)),
+            users={}, admin_id="armani")
+
+    def test_generated_token_is_lifetime_and_only_hash_is_stored(self):
+        book = self._book()
+        updated, token = generate_auth_token(book.self_user)
+        self.assertEqual(updated.token_lease, "lifetime")
+        self.assertNotIn(token, json.dumps(updated.to_dict()))
+        self.assertTrue(verify_auth_token(updated, token))
+        self.assertFalse(verify_auth_token(updated, "zly-token"))
+        self.assertFalse(verify_auth_token(updated, None))
+
+    def test_auto_login_from_saved_session(self):
+        import tempfile
+        book = self._book()
+        updated, token = generate_auth_token(book.self_user)
+        book = dataclasses.replace(book, self_user=updated)
+        with tempfile.TemporaryDirectory() as tmp:
+            session = Path(tmp) / "session.json"
+            self.assertIsNone(auto_login(book, session))
+            save_session("armani", token, session)
+            user = auto_login(book, session)
+            self.assertIsNotNone(user)
+            self.assertEqual(user.id, "armani")
+            self.assertTrue(user.has_admin_permissions)
+
+    def test_new_token_invalidates_old_one(self):
+        book = self._book()
+        first, token1 = generate_auth_token(book.self_user)
+        second, token2 = generate_auth_token(first)
+        self.assertFalse(verify_auth_token(second, token1))
+        self.assertTrue(verify_auth_token(second, token2))

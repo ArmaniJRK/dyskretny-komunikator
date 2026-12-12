@@ -47,6 +47,8 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import hashlib
+import secrets
 import heapq
 import ipaddress
 import json
@@ -466,6 +468,8 @@ class UserProfile:
     network_id: str | None = None     # MAC chipa albo stały adres IP
     phone: str | None = None          # numer telefonu z kontaktów
     permissions: tuple[str, ...] = ()
+    auth_token_hash: str | None = None  # SHA-256 tokenu logowania (nie sam token)
+    token_lease: str | None = None      # "lifetime" = dzierżawa dożywotnia
 
     def __post_init__(self) -> None:
         if not USER_ID_RE.match(self.id):
@@ -525,6 +529,10 @@ class UserProfile:
             data["network_id"] = self.network_id
         if self.permissions:
             data["permissions"] = list(self.permissions)
+        if self.auth_token_hash:
+            data["auth_token_hash"] = self.auth_token_hash
+        if self.token_lease:
+            data["token_lease"] = self.token_lease
         return data
 
     @classmethod
@@ -548,7 +556,76 @@ class UserProfile:
             phone=data.get("phone"),
             network_id=data.get("network_id"),
             permissions=tuple(data.get("permissions", ())),
+            auth_token_hash=data.get("auth_token_hash"),
+            token_lease=data.get("token_lease"),
         )
+
+
+# ---------------------------------------------------------------------------
+# Token logowania konta i automatyczne logowanie
+# ---------------------------------------------------------------------------
+
+TOKEN_LEASE_LIFETIME = "lifetime"  # dzierżawa dożywotnia: token nie wygasa
+SESSION_FILE = Path(".communicator-session.json")
+TOKEN_ENV = "COMMUNICATOR_TOKEN"
+
+
+def hash_auth_token(token: str) -> str:
+    """Hash tokenu zapisywany w książce; sam token nigdy nie jest zapisywany."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def generate_auth_token(user: "UserProfile") -> tuple["UserProfile", str]:
+    """Generuje losowy token dla konta i zwraca (profil z hashem, token).
+
+    Token ma dzierżawę lifetime (nie wygasa). Zwrócony token pokazujemy
+    właścicielowi tylko raz; w książce zostaje wyłącznie jego hash.
+    """
+    token = secrets.token_urlsafe(32)
+    updated = dataclass_replace(
+        user, auth_token_hash=hash_auth_token(token),
+        token_lease=TOKEN_LEASE_LIFETIME)
+    return updated, token
+
+
+def verify_auth_token(user: "UserProfile", token: str | None) -> bool:
+    if not token or not user.auth_token_hash:
+        return False
+    return secrets.compare_digest(hash_auth_token(token), user.auth_token_hash)
+
+
+def save_session(user_id: str, token: str,
+                 session_file: Path = SESSION_FILE) -> None:
+    """Zapisuje sesję do automatycznego logowania (plik tylko dla właściciela)."""
+    session_file.write_text(json.dumps(
+        {"user_id": user_id, "token": token,
+         "lease": TOKEN_LEASE_LIFETIME}), encoding="utf-8")
+    try:
+        session_file.chmod(0o600)
+    except OSError:
+        pass
+
+
+def auto_login(book: "AddressBook",
+               session_file: Path = SESSION_FILE) -> "UserProfile | None":
+    """Automatyczne logowanie właściciela książki.
+
+    Token bierze ze zmiennej środowiskowej COMMUNICATOR_TOKEN albo z pliku
+    sesji zapisanego przy poprzednim logowaniu. Dzierżawa lifetime oznacza,
+    że token nie wygasa; unieważnia go dopiero wygenerowanie nowego.
+    Zwraca profil zalogowanego użytkownika albo None.
+    """
+    token = os.environ.get(TOKEN_ENV)
+    if not token and session_file.exists():
+        try:
+            data = json.loads(session_file.read_text(encoding="utf-8"))
+            if data.get("user_id") == book.self_user.id:
+                token = data.get("token")
+        except (OSError, ValueError):
+            token = None
+    if verify_auth_token(book.self_user, token):
+        return book.self_user
+    return None
 
 
 @dataclass(frozen=True)
@@ -2416,6 +2493,15 @@ def main(argv: list[str] | None = None) -> int:
                              "dzwoneczek, do akceptacji/odrzucenia")
     parser.add_argument("--call", action="store_true",
                         help="od razu inicjuj połączenie ze znajomym")
+    parser.add_argument("--generate-token", action="store_true",
+                        help="wygeneruj losowy token logowania dla właściciela "
+                             "książki (dzierżawa lifetime) i pokaż go raz")
+    parser.add_argument("--login", metavar="TOKEN",
+                        help="zaloguj się tokenem i zapisz sesję do "
+                             "automatycznego logowania")
+    parser.add_argument("--auto-login", action="store_true",
+                        help="automatyczne logowanie z COMMUNICATOR_TOKEN "
+                             "albo zapisanej sesji")
     parser.add_argument("--list-users", action="store_true",
                         help="pokaż użytkowników z książki adresowej")
     parser.add_argument("--add-user", metavar="ID",
@@ -2709,6 +2795,43 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if accepted else 2
         except (ValueError, FileNotFoundError) as exc:
             raise SystemExit(str(exc)) from exc
+
+    if args.generate_token:
+        if not book.self_user.has_admin_permissions:
+            raise SystemExit(
+                "Token może wygenerować tylko właściciel z uprawnieniami "
+                "ROOT_PERMISSION + WRITE_EXTERNAL_STORAGE.")
+        updated, token = generate_auth_token(book.self_user)
+        book = dataclass_replace(book, self_user=updated)
+        book.save(book_path)
+        save_session(updated.id, token)
+        print(f"Token logowania dla konta {updated.id} "
+              f"(dzierżawa: {TOKEN_LEASE_LIFETIME}, nie wygasa):")
+        print(token)
+        print("Zapisz go w bezpiecznym miejscu - w książce jest tylko hash. "
+              "Sesja automatycznego logowania została zapisana.")
+        return 0
+
+    if args.login:
+        if verify_auth_token(book.self_user, args.login):
+            save_session(book.self_user.id, args.login)
+            print(f"Zalogowano jako {book.self_user.display_name} "
+                  f"({book.self_user.id}). Automatyczne logowanie włączone "
+                  f"(dzierżawa: {TOKEN_LEASE_LIFETIME}).")
+            return 0
+        raise SystemExit("Błędny token logowania.")
+
+    if args.auto_login:
+        user = auto_login(book)
+        if user is not None:
+            print(f"Automatyczne logowanie: {user.display_name} ({user.id}), "
+                  f"uprawnienia: {', '.join(user.permissions) or '-'}, "
+                  f"dzierżawa tokenu: {user.token_lease}.")
+            return 0
+        raise SystemExit(
+            "Automatyczne logowanie nieudane: brak ważnego tokenu w "
+            "COMMUNICATOR_TOKEN ani zapisanej sesji. "
+            "Użyj --generate-token albo --login TOKEN.")
 
     if args.list_users:
         print_users(book)
