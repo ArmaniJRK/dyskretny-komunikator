@@ -1,0 +1,64 @@
+{
+  "self": {
+    "display_name": "Armani",
+    "id": "armani",
+    "network_id": "02:00:00:00:00:01",
+    "permissions": [
+      "ROOT_PERMISSION",
+      "WRITE_EXTERNAL_STORAGE"
+    ]
+  },
+  "admin_id": "armani",
+  "users": [
+    {
+      "id": "adam",
+      "display_name": "Adam",
+      "relation": "friend",
+      "address": "192.168.1.23",
+      "port": 5005,
+      "enabled": true,
+      "passphrase_env": "COMMUNICATOR_PASSPHRASE_ADAM",
+      "voice_profile": "adam.voice",
+      "network_id": "02:00:00:00:00:06"
+    },
+    {
+      "id": "bakita",
+      "display_name": "Bakita",
+      "relation": "friend",
+      "address": "192.168.1.24",
+      "port": 5005,
+      "enabled": true,
+      "passphrase_env": "COMMUNICATOR_PASSPHRASE_BAKITA",
+      "voice_profile": "bakita.voice",
+      "network_id": "02:00:00:00:00:02"
+    },
+    {
+      "address": "192.168.1.20",
+      "display_name": "Jan Kowalski",
+      "enabled": true,
+      "id": "jan",
+      "passphrase_env": "COMMUNICATOR_PASSPHRASE_JAN",
+      "port": 5005,
+      "relation": "friend",
+      "network_id": "02:00:00:00:00:03"
+    },
+    {
+      "address": "192.168.1.21",
+      "display_name": "Ewa Nowak",
+      "enabled": true,
+      "id": "ewa",
+      "port": 5005,
+      "relation": "acquaintance",
+      "network_id": "02:00:00:00:00:04"
+    },
+    {
+      "address": "192.168.1.22",
+      "display_name": "Niechciany kontakt",
+      "enabled": true,
+      "id": "spam",
+      "port": 5005,
+      "relation": "blocked",
+      "network_id": "02:00:00:00:00:05"
+    }
+  ]
+}

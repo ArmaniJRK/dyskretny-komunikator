@@ -1,0 +1,2 @@
+cryptography>=42
+sounddevice>=0.4.6

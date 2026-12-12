@@ -1,0 +1,404 @@
+# Dyskretny komunikator głosowy — prototyp w Pythonie
+
+Komunikator PTT (push-to-talk) dla osób, które **świadomie** używają mikrofonu
+oraz słuchawki/wkładki — na przykład słuchawki z przewodnictwem kostnym.
+Nie jest to urządzenie do nadawania dźwięku do cudzej głowy.
+
+## Definicje
+
+- **V2K (Voice to Skull)** — termin oznaczający rzekome przekazywanie dźwięku
+  bezpośrednio do głowy odbiorcy, łączony z efektem słuchowym mikrofalowym
+  (efektem Freya). Sam efekt opisano naukowo głównie jako kliki/brzęczenie;
+  publicznie nie udowodniono praktycznego, potajemnego komunikatora
+  przekazującego zrozumiałą mowę tą metodą. Ten prototyp używa zwykłego,
+  bezpiecznego toru audio.
+- **Przewodnictwo kostne** — dźwięk trafia do ucha wewnętrznego przez kości
+  czaszki, bez zasłaniania kanału słuchowego. Ucho pozostaje wolne, a rozmowa
+  jest dyskretna.
+- **PTT (Push-To-Talk)** — nadawanie tylko po włączeniu przyciskiem, jak
+  w krótkofalówce. Tutaj: Enter włącza/wyłącza nadawanie.
+- **VAD (Voice Activity Detection)** — wysyłanie tylko ramek, w których
+  faktycznie słychać głos (próg `--vad-threshold`).
+- **PCM16** — nieskompresowany dźwięk: 16 kHz, mono, 16 bitów na próbkę.
+  Ramka 20 ms ma 640 bajtów, czyli ok. 256 kbit/s przed narzutem UDP.
+- **AES-256-GCM** — szyfrowanie z uwierzytelnianiem. Każda ramka ma losowy
+  nonce, a nagłówek pakietu jest chroniony jako dane powiązane (AAD).
+- **Jitter buffer** — bufor układający pakiety UDP we właściwej kolejności
+  i pomijający luki, które trwają zbyt długo.
+- **Replay protection** — odrzucanie duplikatów i starych pakietów, żeby
+  nagrany ruch nie dał się odtworzyć ponownie.
+
+## Użytkownicy i książka adresowa
+
+Każdy użytkownik jest zdefiniowany w pliku `address_book.json`
+(przykład: `address_book.example.json`):
+
+```json
+{
+  "self": {"id": "armani", "display_name": "Armani"},
+  "users": [
+    {
+      "id": "jan",
+      "display_name": "Jan Kowalski",
+      "relation": "friend",
+      "address": "192.168.1.20",
+      "port": 5005,
+      "enabled": true,
+      "passphrase_env": "COMMUNICATOR_PASSPHRASE_JAN"
+    },
+    {
+      "id": "ewa",
+      "display_name": "Ewa Nowak",
+      "relation": "acquaintance",
+      "address": "192.168.1.21",
+      "port": 5005,
+      "enabled": true
+    }
+  ]
+}
+```
+
+Pola użytkownika:
+
+- `id` — unikalny identyfikator (małe litery, cyfry, `-`, `_`, maks. 16 znaków),
+- `display_name` — nazwa wyświetlana,
+- `relation` — `friend` (znajomy), `acquaintance` (kontakt, nie znajomy)
+  albo `blocked` (zablokowany),
+- `address`, `port` — adres UDP użytkownika,
+- `enabled` — `false` tymczasowo wyłącza użytkownika,
+- `passphrase_env` — opcjonalna nazwa zmiennej środowiskowej z hasłem wspólnym
+  tylko dla tej pary użytkowników (zalecane zamiast jednego hasła dla wszystkich).
+
+### Reguła braku połączenia user-to-user
+
+> Połączenie jest możliwe **wyłącznie** z użytkownikiem zdefiniowanym
+> w książce adresowej jako znajomy (`relation: "friend"` i `enabled: true`).
+
+W praktyce:
+
+- `--user ewa`, `--user spam` i `--user nieznajomy` kończą się odmową
+  jeszcze przed otwarciem połączenia,
+- pakiety przychodzące od osoby, która nie jest wybranym znajomym, są
+  odrzucane przed odszyfrowaniem — także pakiety od innych znajomych,
+  bo sesja jest rozmową 1:1 z jedną, wybraną osobą,
+- identyfikator nadawcy w nagłówku pakietu jest uwierzytelniany przez
+  AES-GCM, więc nie da się go podmienić bez znajomości hasła pary.
+
+Listę użytkowników i to, z kim połączenie jest dozwolone, pokazuje:
+
+```bash
+python communicator.py --list-users
+```
+
+### Swobodne dodawanie i usuwanie użytkowników
+
+Użytkowników można w każdej chwili dodawać, usuwać i zmieniać ich relację
+bez ręcznej edycji JSON-a. Zmiany zapisują się od razu w książce adresowej:
+
+```bash
+# dodaj znajomego (tylko friend może się łączyć)
+python communicator.py --add-user zofia --display-name "Zofia Żak" \
+    --relation friend --address 192.168.1.30 \
+    --passphrase-env COMMUNICATOR_PASSPHRASE_ZOFIA
+
+# dodaj kontakt bez prawa połączenia (domyślna relacja: acquaintance)
+python communicator.py --add-user marek --address 192.168.1.31
+
+# awansuj kontakt na znajomego / cofnij znajomego do zablokowanych
+python communicator.py --set-relation marek friend
+python communicator.py --set-relation marek blocked
+
+# nadpisz istniejącą definicję i usuń użytkownika
+python communicator.py --add-user zofia --relation friend \
+    --address 192.168.1.35 --replace
+python communicator.py --remove-user zofia
+```
+
+Nową książkę adresową utworzysz, podając siebie przy pierwszym dodaniu:
+
+```bash
+python communicator.py --address-book address_book.json \
+    --self-id armani --self-name Armani \
+    --add-user jan --relation friend --address 192.168.1.20
+```
+
+Właściciela książki nie da się usunąć ani dodać jako kontaktu.
+
+## Unikalne ID: adres sieciowy i uprawnienia
+
+Każdy użytkownik ma unikalne ID w postaci adresu sieciowego — adresu MAC
+chipa albo stałego adresu IP — zapisane jako `network_id`:
+
+```json
+{
+  "admin_id": "armani",
+  "self": {
+    "id": "armani",
+    "display_name": "Armani",
+    "network_id": "02:00:00:00:00:01",
+    "permissions": ["ROOT_PERMISSION", "WRITE_EXTERNAL_STORAGE"]
+  },
+  "users": [
+    {"id": "bakita", "relation": "friend",
+     "network_id": "02:00:00:00:00:02"}
+  ]
+}
+```
+
+Zasady:
+
+- adres sieciowy musi być **unikalny** w całej książce adresowej,
+- **każdy użytkownik swobodnie dodaje adresy w swoim systemie**, we
+  własnej książce adresowej,
+- **administrator jest tylko jeden** (`admin_id`, w przykładzie Armani)
+  i nie ma dużo większych praw niż reszta: jego jedyne dodatkowe prawo
+  to przekazanie administracji następcy w swoim systemie. Uprawnienia
+  `ROOT_PERMISSION` + `WRITE_EXTERNAL_STORAGE` może mieć tylko on,
+- **obcy użytkownik nie może ingerować w ustawienia książki ani systemu
+  innego użytkownika**: protokół przyjmuje wyłącznie komunikaty
+  połączenia i wiadomości, żadnych zdalnych komend ustawień,
+- pakiet zawiera adres sieciowy nadawcy uwierzytelniony przez AES-GCM;
+  pakiet ze znajomym id, ale innym adresem sieciowym niż w książce,
+  jest odrzucany,
+- połączenie wymaga adresu sieciowego po obu stronach.
+
+```bash
+# każdy użytkownik, w swoim systemie:
+python communicator.py --set-network-id bakita 02:00:00:00:00:02
+python communicator.py --set-network-id armani 192.168.1.10
+python communicator.py --add-user zofia --relation friend \
+    --address 192.168.1.30 --network-id 02:00:00:00:00:07
+
+# tylko obecny, jedyny administrator:
+python communicator.py --set-admin bakita
+```
+
+## Reguła swobodnego zarządzania połączeniem
+
+Każdy użytkownik może sam **inicjować** połączenie i sam je **zakończyć**
+w dowolnym momencie. Obowiązują stany:
+
+| Stan | Znaczenie |
+|---|---|
+| `disabled` (domyślnie) | brak połączenia audio, mikrofon wyłączony |
+| dzwonienie wychodzące | inicjator czeka na akceptację drugiej strony |
+| dzwonienie przychodzące | słychać dzwoneczek, czekamy na decyzję |
+| połączony | połączenie zaakceptowane, audio dozwolone (PTT) |
+| `nie przeszkadzać` (DND) | jak `disabled`, ale przy połączeniu od znajomego nadal słychać dzwoneczek — ciszej i rzadziej |
+
+Zasady:
+
+- **Default = disabled** u wszystkich użytkowników: nikt nie jest połączony
+  automatycznie i żadne audio nie płynie przed akceptacją.
+- Wyjątek dzwoneczka: gdy znajomy inicjuje połączenie, osoba wywoływana
+  słyszy dzwoneczek także w trybie „nie przeszkadzać” — i tylko dzwoneczek,
+  bez głosu rozmówcy. Do dzwonka dołączona jest krótka informacja, kto
+  próbuje się połączyć, np. „Połączenie przychodzące od: Jan Kowalski
+  (jan). odbierz albo odrzuć.” Komunikat jest wypisywany w terminalu
+  i — jeśli system ma syntezator mowy (`espeak-ng`/`espeak`, `say` albo
+  Windows SAPI) — wypowiadany głosem przed dzwonkiem. Nazwa pochodzi
+  wyłącznie z lokalnej książki adresowej. Wyłączenie głosu:
+  `--no-voice-announcement`.
+- Osoba wywoływana ma zawsze opcję **akceptacji** albo **odrzucenia**.
+- Każda strona może zakończyć połączenie w każdym stanie; po zakończeniu,
+  odrzuceniu albo 30 sekundach dzwonienia bez odpowiedzi obie strony
+  wracają do stanu `disabled`.
+- Reguła książki adresowej nadal obowiązuje: dzwonić może tylko znajomy.
+
+Sterowanie w terminalu — litera albo krótka komenda-alias
+(wypowiadana w myślach, wpisywana i potwierdzana Enterem; te same frazy
+są gotowe pod przyszłe rozpoznawanie mowy z mikrofonu):
+
+```text
+c + Enter  /  polacz2user   inicjuj połączenie ze znajomym
+a + Enter  /  odbierz       akceptuj połączenie przychodzące
+r + Enter  /  odrzuć        odrzuć połączenie przychodzące
+e + Enter  /  rozlacz       zakończ połączenie
+d + Enter  /  dnd           włącz/wyłącz tryb "nie przeszkadzać"
+Enter      /  nadaj         nadawanie PTT (tylko po akceptacji połączenia)
+q + Enter  /  koniec        koniec programu
+```
+
+Aliasy działają też w wariantach: `polacz`, `zadzwon`, `akceptuj`,
+`nie przeszkadzac`, `cisza`, `mow`, `ptt`. Komenda `wyjdz`
+wychodzi z książki adresowej, a program kończy `koniec`. Wielkość liter,
+polskie znaki i spacje nie mają znaczenia (`połącz 2 user` też zadziała).
+Program nie czyta myśli — alias to nazwa komendy, którą wpisujesz albo
+w przyszłości wypowiesz do mikrofonu.
+
+Start od razu w DND albo z inicjacją połączenia:
+
+```bash
+python communicator.py --user jan --dnd
+python communicator.py --user jan --call
+```
+
+## Profile głosu użytkowników (immutable default)
+
+Komendy krótkie (`polacz2user`, `odbierz`, `odrzuć`, `rozlacz`, `dnd`,
+`nadaj`, `koniec`) są przeznaczone do wypowiadania — docelowo rozpoznaje
+je ASR (speech-to-text), a profil głosu pomaga ustalić, **kto** je
+wypowiedział. TTS (text-to-speech) to odwrotny kierunek: program mówi
+zapowiedź dzwonka głosem systemowym, nie sklonowanym głosem użytkownika.
+
+Dla każdego użytkownika definiujemy niezmienny profil domyślny głosu,
+np. dla Adama:
+
+```text
+set Adam.voice == {domyślny głos Adama}
+```
+
+W praktyce to plik `voice_profiles/adam.voice.json` z wektorem cech głosu
+(embedding widmowy), hashem próbki i metadanymi, oznaczony
+`immutable: true`. Próbkę pobieramy wyłącznie od samego użytkownika,
+za jego zgodą — nagraną mikrofonem albo przekazaną jako własny plik WAV.
+Nie pobieramy próbek głosu innych osób z sieci i nie klonujemy głosów.
+
+```bash
+# Adam musi istnieć w książce adresowej; nagraj jego próbkę (5 s komend)
+python communicator.py --enroll-voice adam --record-voice-sample
+
+# albo użyj własnego pliku WAV PCM16 przekazanego przez Adama
+python communicator.py --enroll-voice adam --voice-sample probki/adam.wav
+
+# lista profili i weryfikacja nowej próbki względem profilu domyślnego
+python communicator.py --list-voice-profiles
+python communicator.py --verify-voice adam --voice-sample probki/adam2.wav
+```
+
+Po enrollment w książce adresowej przy użytkowniku pojawia się
+`"voice_profile": "adam.voice"`. Istniejącego profilu nie da się nadpisać
+przypadkiem — wymaga to świadomej flagi `--replace-voice-profile`.
+To prototyp identyfikacji mówcy, nie uwierzytelnianie biometryczne
+o sile hasła: wynik weryfikacji traktuj jako wskazówkę, nie dowód.
+
+## Docelowy przepływ rozmowy
+
+1. **Nikt nieznajomy nie może do Ciebie mówić** w tym komunikatorze:
+   połączenie tylko ze znajomym z książki adresowej, domyślnie `disabled`,
+   audio dopiero po Twojej akceptacji. Pakiety od innych są odrzucane.
+2. Przed połączeniem wypowiadasz komendę **`ksiazka`** — wchodzisz do
+   książki adresowej i dopiero tam masz dostęp do komend `polacz`,
+   `dodaj` (add_user), `usun` (remove_user) i `dodaj adres`
+   (add_USER_network_id). Wyjście z książki komendą **`wyjdz`**.
+   W książce myślisz/wypowiadasz/wpisujesz **`polacz bakita`**
+   (działa też `zadzwon do bakita`) — Bakita
+   dostaje powiadomienie w formie dzwoneczka z informacją, kto próbuje się
+   połączyć, i wybiera: `odbierz` albo `odrzuć`.
+3. Po akceptacji rozmawiacie: głosem przez mikrofon i słuchawkę (PTT)
+   albo tekstem komendą **`powiedz <tekst>`** — rozmówca zobaczy tekst
+   i usłyszy go przez TTS głosem systemowym. Profil głosu (`bakita.voice`,
+   `armani.voice`) identyfikuje, kto wypowiedział komendę; nie jest
+   podkładaniem sklonowanego głosu pod myśli.
+4. Kończycie komendą **`rozlacz`** — obie strony wracają do `disabled`
+   i tyle Was słyszeli.
+
+Uczciwe ograniczenie: program nie czyta myśli i nie wyłącza głosów
+słyszanych poza nim. Komendy wpisujesz w terminalu, a docelowo wypowiadasz
+do mikrofonu (ASR). Blokada nieznajomych dotyczy połączeń w komunikatorze.
+
+## Architektura
+
+```text
+Sygnalizacja: invite -> ringing (dzwoneczek) -> accept / reject / busy / end
+Mikrofon -> PCM16 16 kHz -> (VAD) -> AES-256-GCM -> UDP   [tylko po akceptacji]
+UDP -> kontrola książki adresowej -> AES-256-GCM -> replay protection
+    -> jitter buffer -> słuchawka
+```
+
+## Instalacja
+
+Wymagany Python 3.10+.
+
+```bash
+cd dyskretny-komunikator
+python -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+```
+
+Na Linuksie może być też potrzebna biblioteka PortAudio, np. w Debianie/Ubuntu:
+
+```bash
+sudo apt install libportaudio2
+```
+
+## Sprawdzenie bez mikrofonu
+
+```bash
+python communicator.py --self-test
+python -m unittest discover -s tests -v
+```
+
+## Rozmowa między dwoma komputerami
+
+Najpierw skopiuj przykładową książkę adresową i wpisz w niej siebie oraz
+znajomych (po obu stronach — każdy ma własną książkę, w której druga osoba
+musi być oznaczona jako `friend`):
+
+```bash
+cp address_book.example.json address_book.json
+python communicator.py --list-users
+```
+
+Obie osoby używają tego samego, długiego hasła dla swojej pary (min. 12 znaków;
+lepiej zdanie z kilku słów). Jeśli w książce adresowej ustawisz
+`passphrase_env`, hasło podajesz przez tę zmienną środowiskową:
+
+```bash
+export COMMUNICATOR_PASSPHRASE_JAN="dlugie haslo tylko dla mnie i Jana"
+```
+
+Komputer Armaniego, rozmowa ze znajomym Janem z książki adresowej:
+
+```bash
+python communicator.py --user jan --port 5005
+```
+
+Komputer Jana (w jego książce adresowej Armani też jest `friend`):
+
+```bash
+python communicator.py --user armani --port 5005
+```
+
+Próba połączenia z osobą spoza listy znajomych:
+
+```bash
+$ python communicator.py --user ewa
+Brak połączenia: użytkownik 'ewa' nie jest oznaczony jako znajomy (relation=acquaintance).
+```
+
+Po uruchomieniu obie strony są w stanie `disabled`. Jedna osoba naciska
+`c` + `Enter`, u drugiej gra dzwoneczek i decyduje: `a` + `Enter`
+(akceptacja) albo `r` + `Enter` (odrzucenie). Po akceptacji `Enter`
+włącza/wyłącza nadawanie PTT, a `e` + `Enter` kończy połączenie
+z dowolnej strony.
+
+Opcje przydatne przy słuchawce kostnej Bluetooth:
+
+```bash
+python communicator.py --list-devices
+python communicator.py --user jan \
+    --input-device 2 --output-device 5 --vad-threshold 600
+```
+
+Pamiętaj o zezwoleniu w zaporze systemowej na ruch UDP na wybranym porcie.
+Prototyp jest przeznaczony do sieci lokalnej; nie wystawiaj portu bezpośrednio
+do internetu.
+
+## Ograniczenia prototypu
+
+- Brak kodeka Opus — dźwięk PCM zużywa ok. 256 kbit/s w każdą stronę.
+- Brak przechodzenia przez NAT (brak serwera STUN/TURN jak w WebRTC).
+- Tożsamość nadawcy potwierdza znajomość hasła wspólnego dla pary
+  użytkowników; brak forward secrecy. Przy jednym haśle ogólnym dla
+  wszystkich znajomych każdy z nich mógłby podszyć się pod innego —
+  dlatego zalecane jest osobne `passphrase_env` dla każdej pary.
+- Metadane (adresy IP, czasy i rozmiary pakietów) są widoczne dla sieci.
+
+## Następne kroki
+
+1. Kodek Opus (ok. 24 kbit/s zamiast 256 kbit/s).
+2. Parowanie przez kod QR i wymiana kluczy X25519 zamiast wspólnego hasła.
+3. WebRTC albo serwer przekaźnikowy do rozmów poza siecią lokalną.
+4. Wersja na Androida z fizycznym przyciskiem PTT i obsługą Bluetooth.

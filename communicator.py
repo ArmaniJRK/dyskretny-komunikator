@@ -1,0 +1,2323 @@
+#!/usr/bin/env python3
+"""
+Dyskretny komunikator głosowy PTT (prototyp).
+
+Przeznaczenie: rozmowa osób, które świadomie używają mikrofonu oraz
+słuchawki/wkładki (np. z przewodnictwem kostnym). To nie jest urządzenie
+do nadawania dźwięku do cudzej głowy.
+
+REGUŁA POŁĄCZEŃ USER-TO-USER:
+    Połączenie jest możliwe wyłącznie z użytkownikiem, który jest
+    zdefiniowany w książce adresowej jako znajomy
+    (relation="friend" oraz enabled=true).
+
+    - użytkownik nieobecny w książce adresowej -> brak połączenia,
+    - relation="acquaintance" albo "blocked"   -> brak połączenia,
+    - enabled=false                            -> brak połączenia,
+    - pakiet przychodzący od kogoś innego niż wybrany znajomy
+      jest odrzucany przed odszyfrowaniem.
+
+REGUŁA SWOBODNEGO ZARZĄDZANIA POŁĄCZENIEM:
+    Każdy użytkownik może sam inicjować połączenie i sam je zakończyć
+    w dowolnym momencie. Domyślnie każdy jest w stanie disabled:
+    brak połączenia audio i wyłączony mikrofon. Wyjątkiem jest tryb
+    "nie przeszkadzać" (DND) oraz zwykły stan disabled przy połączeniu
+    przychodzącym od znajomego: słychać wtedy tylko dzwoneczek,
+    a użytkownik może połączenie zaakceptować albo odrzucić. Audio
+    płynie dopiero po akceptacji.
+
+Tor audio:
+    mikrofon -> PCM16 16 kHz mono -> AES-256-GCM -> UDP
+    UDP -> kontrola książki adresowej -> AES-256-GCM -> jitter buffer
+        -> słuchawka
+
+Sterowanie w terminalu (litera albo krótka komenda-alias + Enter):
+    ksiazka           wejdź do książki adresowej (przed połączeniem)
+    w książce: polacz <id> | dodaj <id> | usun <id> |
+               dodaj adres <id> <MAC/IP> | wyjdz
+    a / odbierz       akceptuj połączenie przychodzące
+    r / odrzuć        odrzuć połączenie przychodzące
+    e / rozlacz       zakończ połączenie (działa w każdym stanie)
+    d / dnd           włącz/wyłącz tryb "nie przeszkadzać"
+    Enter / nadaj     włącz/wyłącz nadawanie PTT (po akceptacji)
+    q / koniec        zakończ program
+"""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import heapq
+import ipaddress
+import json
+import math
+import os
+import queue
+import re
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+import unicodedata
+from array import array
+from dataclasses import dataclass, field, replace as dataclass_replace
+from enum import Enum
+from pathlib import Path
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+
+from voice_profiles import (
+    DEFAULT_VOICE_THRESHOLD,
+    enroll_voice_profile,
+    list_voice_profiles,
+    load_voice_profile,
+    record_voice_sample,
+    verify_voice_sample,
+)
+
+
+# ---------------------------------------------------------------------------
+# Definicje protokołu i kanału audio
+# ---------------------------------------------------------------------------
+
+MAGIC = b"V2K1"          # rozpoznawanie naszych pakietów UDP
+VERSION = 4              # v4: nagłówek zawiera unikalny adres sieciowy nadawcy
+ROOT_PERMISSION = "ROOT_PERMISSION"
+WRITE_EXTERNAL_STORAGE = "WRITE_EXTERNAL_STORAGE"
+KNOWN_PERMISSIONS = {ROOT_PERMISSION, WRITE_EXTERNAL_STORAGE}
+NETWORK_ID_BYTES = 45    # najdłuższa tekstowa postać adresu IPv6
+KIND_AUDIO = 0
+KIND_CONTROL = 1
+# Tylko komunikaty połączenia i wiadomości. Żadnych zdalnych komend
+# ustawień: obcy nie ingeruje w cudzą książkę ani system.
+CONTROL_TYPES = {"invite", "ringing", "accept", "reject", "busy", "end",
+                 "message"}
+SAMPLE_RATE = 16_000     # Hz; dla mowy to rozsądny kompromis
+CHANNELS = 1             # mono
+FRAME_MS = 20            # jedna ramka co 20 ms
+SAMPLES_PER_FRAME = SAMPLE_RATE * FRAME_MS // 1000       # 320 próbek
+PCM_FRAME_BYTES = SAMPLES_PER_FRAME * CHANNELS * 2       # PCM16 = 640 B
+NONCE_BYTES = 12         # zalecana długość nonce dla AES-GCM
+KEY_BYTES = 32           # AES-256
+KDF_SALT = b"dyskretny-komunikator-v1"
+KDF_ITERATIONS = 600_000
+USER_ID_BYTES = 16
+USER_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,15}$")
+
+# magic | wersja | rodzaj | nadawca | adres sieciowy | sesja | numer | czas
+# | długość payloadu
+HEADER = struct.Struct("!4sBB16s45s8sIQH")
+
+
+@dataclass(frozen=True)
+class ChannelConfig:
+    """Parametry kanału głosowego."""
+
+    sample_rate: int = SAMPLE_RATE
+    channels: int = CHANNELS
+    frame_ms: int = FRAME_MS
+    jitter_packets: int = 5       # ok. 100 ms tolerancji na zmianę kolejności
+    vad_threshold: float = 0.0    # 0 = VAD wyłączony; typowo 300-1200
+
+
+@dataclass(frozen=True)
+class VoicePacket:
+    """Odszyfrowany pakiet głosowy."""
+
+    session_id: bytes
+    sequence: int
+    timestamp_ms: int
+    pcm: bytes
+    sender_id: str = "unknown"
+    kind: int = KIND_AUDIO
+    network_id: str = ""
+
+
+# ---------------------------------------------------------------------------
+# Krótkie komendy-aliasy (wypowiadane w myślach / wpisywane / do ASR)
+# ---------------------------------------------------------------------------
+#
+# Każda komenda ma krótką literę i słowny alias. Alias wpisujesz w terminalu
+# i potwierdzasz Enterem; te same frazy są gotowe pod przyszłe rozpoznawanie
+# mowy z mikrofonu. Program nie czyta myśli — alias to tylko nazwa komendy.
+#
+#   c + Enter  ->  "polacz2user"   inicjuj połączenie ze znajomym
+#   a + Enter  ->  "odbierz"       akceptuj połączenie przychodzące
+#   r + Enter  ->  "odrzuć"        odrzuć połączenie przychodzące
+#   e + Enter  ->  "rozlacz"       zakończ połączenie
+#   d + Enter  ->  "dnd"           włącz/wyłącz "nie przeszkadzać"
+#   Enter      ->  "nadaj"         nadawanie PTT (tylko po akceptacji)
+#   q + Enter  ->  "koniec"        koniec programu
+
+COMMAND_ALIASES: dict[str, tuple[str, ...]] = {
+    "c": ("polacz2user", "polacz", "zadzwon", "dzwon"),
+    "a": ("odbierz", "akceptuj", "przyjmij"),
+    "r": ("odrzuc",),
+    "e": ("rozlacz",),
+    "d": ("dnd", "nieprzeszkadzac", "nie przeszkadzac", "cisza"),
+    "": ("nadaj", "mow", "ptt"),
+    "q": ("koniec", "zamknij"),
+}
+
+COMMAND_DESCRIPTIONS: dict[str, str] = {
+    "c": "inicjuj połączenie ze znajomym",
+    "a": "akceptuj połączenie przychodzące",
+    "r": "odrzuć połączenie przychodzące",
+    "e": "zakończ połączenie",
+    "d": 'włącz/wyłącz tryb "nie przeszkadzać"',
+    "": "nadawanie PTT (tylko po akceptacji)",
+    "q": "koniec programu",
+}
+
+
+def normalize_command(text: str) -> str:
+    """Normalizuje komendę: małe litery, bez ogonków, spacji i znaków."""
+    text = text.strip().lower().replace("ł", "l")
+    decomposed = unicodedata.normalize("NFKD", text)
+    without_marks = "".join(
+        ch for ch in decomposed if not unicodedata.combining(ch))
+    return "".join(ch for ch in without_marks if ch.isalnum())
+
+
+_ALIAS_TO_COMMAND: dict[str, str] = {
+    normalize_command(alias): command
+    for command, aliases in COMMAND_ALIASES.items()
+    for alias in aliases
+}
+
+
+def resolve_command(text: str) -> str | None:
+    """
+    Zamienia wpisaną komendę na kanoniczną literę.
+
+    Przykłady: "polacz2user" -> "c", "Odbierz" -> "a", "odrzuć" -> "r",
+    "rozlacz" -> "e", "dnd" -> "d", "nadaj" -> "" (PTT), "koniec" -> "q".
+    Pusty tekst (sam Enter) zwraca "". Nieznana komenda zwraca None.
+    """
+    if not text.strip():
+        return ""
+    normalized = normalize_command(text)
+    if normalized in COMMAND_ALIASES and normalized != "":
+        return normalized
+    return _ALIAS_TO_COMMAND.get(normalized)
+
+
+def command_help_text() -> str:
+    lines = []
+    for command, aliases in COMMAND_ALIASES.items():
+        key = command if command else "Enter"
+        lines.append(f"  {key:<6} / {aliases[0]:<12} "
+                     f"{COMMAND_DESCRIPTIONS[command]}")
+    lines.append("  zadzwon do <uzytkownik>   np. zadzwon do bakita")
+    lines.append("  powiedz <tekst>           wyślij tekst, rozmówca "
+                 "usłyszy go przez TTS")
+    lines.append("  ksiazka                   wejdź do książki adresowej "
+                 "(przed połączeniem)")
+    lines.append("  w książce: polacz <id> | dodaj <id> [nazwa] [znajomy] |")
+    lines.append("             usun <id> | dodaj adres <id> <MAC/IP> | wyjdz")
+    return "\n".join(lines)
+
+
+@dataclass(frozen=True)
+class ParsedCommand:
+    """Komenda z celem/treścią, np. 'zadzwon do bakita', 'powiedz cześć'."""
+
+    command: str
+    target_id: str | None = None
+    text: str | None = None
+    argument: str | None = None
+
+
+def parse_thought_command(text: str, users=()) -> ParsedCommand | None:
+    """
+    Rozpoznaje krótką komendę z celem lub treścią.
+
+    Przykłady:
+        "zadzwon do bakita"  -> ParsedCommand("c", target_id="bakita")
+        "polacz2user jan"    -> ParsedCommand("c", target_id="jan")
+        "powiedz cześć"      -> ParsedCommand("say", text="cześć")
+        "rozlacz"            -> ParsedCommand("e")
+
+    Cel jest dopasowywany do użytkowników z książki adresowej po id
+    albo nazwie, z tolerancją na polską odmianę (bakita -> bakit/bakita).
+    Nieznany cel zwracamy jako target_id, żeby warstwa wyżej mogła
+    odmówić połączenia z nieznajomym.
+    """
+    tokens = text.strip().split()
+    if not tokens:
+        return ParsedCommand("")
+    normalized = [normalize_command(token) for token in tokens]
+
+    if normalized[0] in ("powiedz", "mysl", "napisz"):
+        message = " ".join(tokens[1:]).strip()
+        return ParsedCommand("say", text=message) if message else None
+
+    # Komendy książki adresowej. Formy z "=" działają tak samo:
+    # add_user=zofia, remove_user=zofia, add_USER_network_id=zofia=MAC.
+    book_tokens = text.replace("=", " ").split()
+    book_norm = [normalize_command(token) for token in book_tokens]
+    if book_norm[0] == "ksiazka":
+        return ParsedCommand("book")
+    if book_norm[0] == "wyjdz":
+        return ParsedCommand("exit_book")
+    if book_norm[:2] == ["dodaj", "adres"] \
+            or book_norm[0] == "addusernetworkid":
+        rest = book_tokens[2:] if book_norm[:2] == ["dodaj", "adres"] \
+            else book_tokens[1:]
+        if len(rest) != 2:
+            return None
+        return ParsedCommand("add_network_id",
+                             target_id=rest[0].lower(), text=rest[1])
+    if book_norm[0] in ("dodaj", "adduser"):
+        if len(book_tokens) < 2:
+            return None
+        relation = "acquaintance"
+        name_tokens = book_tokens[2:]
+        relation_words = {"znajomy": "friend", "friend": "friend",
+                          "kontakt": "acquaintance",
+                          "acquaintance": "acquaintance",
+                          "zablokowany": "blocked", "blocked": "blocked"}
+        if name_tokens and normalize_command(name_tokens[-1]) \
+                in relation_words:
+            relation = relation_words[normalize_command(name_tokens[-1])]
+            name_tokens = name_tokens[:-1]
+        return ParsedCommand(
+            "add_user", target_id=book_tokens[1].lower(),
+            text=" ".join(name_tokens) or book_tokens[1].capitalize(),
+            argument=relation)
+    if book_norm[0] in ("usun", "removeuser"):
+        if len(book_tokens) < 2:
+            return None
+        return ParsedCommand("remove_user",
+                             target_id=book_tokens[1].lower())
+
+    call_verbs = {"zadzwon", "polacz2user", "polacz", "dzwon"}
+    if normalized[0] in call_verbs and len(normalized) >= 2:
+        target_token = normalized[-1]
+        if target_token == "do":
+            return None
+        lookup: dict[str, str] = {}
+        for user in users:
+            user_id = getattr(user, "id", str(user))
+            lookup[normalize_command(user_id)] = user_id
+            display = getattr(user, "display_name", "")
+            if display:
+                lookup[normalize_command(display.split()[0])] = user_id
+        if target_token in lookup:
+            return ParsedCommand("c", target_id=lookup[target_token])
+        for known, user_id in lookup.items():
+            # Odmiana: "bakita"/"bakity" dla "bakita", "jana" dla "jan".
+            common = 0
+            for a, b in zip(target_token, known):
+                if a != b:
+                    break
+                common += 1
+            if common >= max(3, len(known) - 1) \
+                    and abs(len(target_token) - len(known)) <= 2:
+                return ParsedCommand("c", target_id=user_id)
+        return ParsedCommand("c", target_id=target_token)
+
+    command = resolve_command(text)
+    return ParsedCommand(command) if command is not None else None
+
+
+@dataclass
+class BookMode:
+    """
+    Tryb książki adresowej.
+
+    Przed połączeniem wypowiadana jest komenda "ksiazka". Dopiero po
+    wejściu do książki dostępne są komendy: "polacz" (połączenie),
+    "dodaj" (add_user), "usun" (remove_user) i "dodaj adres"
+    (add_USER_network_id). Wyjście z książki komendą "wyjdz".
+    Komendy rozmowy (odbierz, odrzuć, rozlacz, powiedz, dnd, koniec)
+    działają zawsze, także poza książką.
+    """
+
+    in_book: bool = False
+    BOOK_COMMANDS = frozenset(
+        {"c", "add_user", "remove_user", "add_network_id"})
+
+    def enter(self) -> None:
+        self.in_book = True
+
+    def exit(self) -> None:
+        self.in_book = False
+
+    def blocked_hint(self, command: str) -> str | None:
+        """Podpowiedź, gdy komenda wymaga wejścia do książki, inaczej None."""
+        if command in self.BOOK_COMMANDS and not self.in_book:
+            return ("Najpierw wypowiedz komendę ksiazka. Dopiero w "
+                    "książce dostępne są: polacz, dodaj, usun, "
+                    "dodaj adres. Wyjście: wyjdz.")
+        return None
+
+
+# ---------------------------------------------------------------------------
+# Użytkownicy i książka adresowa
+# ---------------------------------------------------------------------------
+
+_MAC_RE = re.compile(r"^(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$")
+
+
+def normalize_network_id(value: str) -> str:
+    """
+    Unikalne ID użytkownika w postaci adresu sieciowego:
+    adres MAC chipa (AA:BB:CC:DD:EE:FF) albo stały adres IP (v4/v6).
+    Zwraca postać kanoniczną; nieprawidłowy adres zgłasza ValueError.
+    """
+    value = value.strip()
+    if _MAC_RE.match(value):
+        return value.replace("-", ":").upper()
+    try:
+        return ipaddress.ip_address(value).compressed
+    except ValueError:
+        raise ValueError(
+            f"Nieprawidłowy adres sieciowy: {value!r}. Podaj adres MAC "
+            "(AA:BB:CC:DD:EE:FF) albo stały adres IP.") from None
+
+
+class Relation(str, Enum):
+    """Relacja użytkownika w książce adresowej."""
+
+    FRIEND = "friend"              # znajomy: połączenie dozwolone
+    ACQUAINTANCE = "acquaintance"  # znany kontakt: połączenie zabronione
+    BLOCKED = "blocked"            # zablokowany: połączenie zabronione
+    SELF = "self"                  # właściciel książki adresowej
+
+    @property
+    def label_pl(self) -> str:
+        return {
+            Relation.FRIEND: "znajomy",
+            Relation.ACQUAINTANCE: "kontakt (nie znajomy)",
+            Relation.BLOCKED: "zablokowany",
+            Relation.SELF: "ja",
+        }[self]
+
+
+@dataclass(frozen=True)
+class UserProfile:
+    """
+    Definicja użytkownika.
+
+    Pola:
+        id:             unikalny identyfikator, np. "jan" (małe litery,
+                        cyfry, "-" i "_", maks. 16 znaków),
+        display_name:   nazwa wyświetlana, np. "Jan Kowalski",
+        relation:       friend / acquaintance / blocked,
+        address, port:  adres UDP użytkownika (potrzebny do połączenia
+                        wychodzącego),
+        enabled:        false tymczasowo wyłącza użytkownika,
+        passphrase_env: nazwa zmiennej środowiskowej z hasłem wspólnym
+                        tylko dla tej pary użytkowników (opcjonalne,
+                        zalecane zamiast jednego hasła dla wszystkich),
+        network_id:     unikalne ID w postaci adresu sieciowego: MAC chipa
+                        albo stały adres IP. W swoim systemie każdy
+                        użytkownik dodaje adresy swobodnie; obcy nie może
+                        ingerować w cudzą książkę ani system,
+        permissions:    uprawnienia; ROOT_PERMISSION +
+                        WRITE_EXTERNAL_STORAGE ma tylko jeden
+                        administrator, bez dużo większych praw niż reszta.
+    """
+
+    id: str
+    display_name: str
+    relation: Relation
+    address: str | None = None
+    port: int = 5005
+    enabled: bool = True
+    passphrase_env: str | None = None
+    voice_profile: str | None = None  # np. "adam.voice" (profil domyślny)
+    network_id: str | None = None     # MAC chipa albo stały adres IP
+    permissions: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not USER_ID_RE.match(self.id):
+            raise ValueError(
+                f"Nieprawidłowe id użytkownika: {self.id!r}. Dozwolone są "
+                "małe litery, cyfry, '-' i '_', maks. 16 znaków.")
+        if not 1 <= self.port <= 65_535:
+            raise ValueError(f"Nieprawidłowy port użytkownika {self.id}: "
+                             f"{self.port}")
+        if self.network_id is not None:
+            object.__setattr__(
+                self, "network_id", normalize_network_id(self.network_id))
+        unknown = set(self.permissions) - KNOWN_PERMISSIONS
+        if unknown:
+            raise ValueError(
+                f"Nieznane uprawnienia użytkownika {self.id}: "
+                f"{sorted(unknown)}")
+
+    def has_permission(self, permission: str) -> bool:
+        return permission in self.permissions
+
+    @property
+    def has_admin_permissions(self) -> bool:
+        """Uprawnienia jedynego administratora: ROOT + WRITE_EXTERNAL_STORAGE."""
+        return (self.has_permission(ROOT_PERMISSION)
+                and self.has_permission(WRITE_EXTERNAL_STORAGE))
+
+    @property
+    def can_connect(self) -> bool:
+        """Jedyna reguła dostępu: aktywny znajomy."""
+        return self.relation is Relation.FRIEND and self.enabled
+
+    def endpoint(self) -> tuple[str, int]:
+        if not self.address:
+            raise ValueError(
+                f"Użytkownik {self.id} nie ma adresu w książce adresowej.")
+        return self.address, self.port
+
+    def to_dict(self) -> dict:
+        data: dict = {
+            "id": self.id,
+            "display_name": self.display_name,
+        }
+        if self.relation is not Relation.SELF:
+            data["relation"] = self.relation.value
+        if self.address:
+            data["address"] = self.address
+        data["port"] = self.port
+        data["enabled"] = self.enabled
+        if self.passphrase_env:
+            data["passphrase_env"] = self.passphrase_env
+        if self.voice_profile:
+            data["voice_profile"] = self.voice_profile
+        if self.network_id:
+            data["network_id"] = self.network_id
+        if self.permissions:
+            data["permissions"] = list(self.permissions)
+        return data
+
+    @classmethod
+    def from_dict(cls, data: dict, *, is_self: bool = False) -> "UserProfile":
+        if not isinstance(data, dict) or "id" not in data:
+            raise ValueError("Każdy użytkownik musi mieć pole 'id'.")
+        relation = Relation.SELF if is_self else Relation(
+            str(data.get("relation", "acquaintance")).lower())
+        if not is_self and relation is Relation.SELF:
+            raise ValueError("relation='self' jest zarezerwowane dla "
+                             "właściciela książki adresowej.")
+        return cls(
+            id=str(data["id"]).lower(),
+            display_name=str(data.get("display_name") or data["id"]),
+            relation=relation,
+            address=data.get("address"),
+            port=int(data.get("port", 5005)),
+            enabled=bool(data.get("enabled", True)),
+            passphrase_env=data.get("passphrase_env"),
+            voice_profile=data.get("voice_profile"),
+            network_id=data.get("network_id"),
+            permissions=tuple(data.get("permissions", ())),
+        )
+
+
+@dataclass(frozen=True)
+class AddressBook:
+    """
+    Książka adresowa: właściciel (`self_user`) i pozostali użytkownicy.
+
+    Każdy użytkownik swobodnie zarządza adresami w swoim systemie.
+    Administrator jest tylko jeden (`admin_id`) i nie ma dużo większych
+    praw niż reszta. Obcy użytkownik nie może ingerować w ustawienia
+    książki ani systemu innego użytkownika: protokół nie ma żadnych
+    zdalnych komend administracyjnych.
+
+    Format pliku JSON pokazuje address_book.example.json.
+    """
+
+    self_user: UserProfile
+    users: dict[str, UserProfile]
+    admin_id: str | None = None  # jedyny administrator; domyślnie właściciel
+
+    def __post_init__(self) -> None:
+        if self.admin_id is None:
+            object.__setattr__(self, "admin_id", self.self_user.id)
+        self._validate_single_admin()
+
+    def _validate_single_admin(self) -> None:
+        everyone = [self.self_user, *self.users.values()]
+        if self.admin_id not in {user.id for user in everyone}:
+            raise ValueError(
+                f"Administrator '{self.admin_id}' nie istnieje w książce "
+                "adresowej.")
+        admins = [user.id for user in everyone
+                  if user.has_admin_permissions]
+        if len(admins) > 1:
+            raise ValueError(
+                "Administrator jest tylko jeden, a uprawnienia "
+                f"{ROOT_PERMISSION} + {WRITE_EXTERNAL_STORAGE} ma kilku "
+                f"użytkowników: {admins}.")
+        if admins and admins[0] != self.admin_id:
+            raise ValueError(
+                f"Uprawnienia administratora ma {admins[0]}, a admin_id "
+                f"wskazuje {self.admin_id}.")
+
+    @property
+    def is_self_admin(self) -> bool:
+        return self.self_user.id == self.admin_id
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "AddressBook":
+        if not isinstance(data, dict) or "self" not in data:
+            raise ValueError("Książka adresowa musi mieć pole 'self'.")
+        self_user = UserProfile.from_dict(data["self"], is_self=True)
+        users: dict[str, UserProfile] = {}
+        for entry in data.get("users", []):
+            user = UserProfile.from_dict(entry)
+            if user.id == self_user.id:
+                raise ValueError(
+                    f"Użytkownik {user.id} nie może być jednocześnie "
+                    "właścicielem i kontaktem.")
+            if user.id in users:
+                raise ValueError(
+                    f"Zduplikowane id w książce adresowej: {user.id}")
+            users[user.id] = user
+        book = cls(self_user=self_user, users=users,
+                   admin_id=data.get("admin_id"))
+        book._validate_unique_network_ids()
+        return book
+
+    def _validate_unique_network_ids(self) -> None:
+        seen: dict[str, str] = {}
+        for user in [self.self_user, *self.users.values()]:
+            if not user.network_id:
+                continue
+            if user.network_id in seen:
+                raise ValueError(
+                    f"Adres sieciowy {user.network_id} jest przypisany "
+                    f"do dwóch użytkowników: {seen[user.network_id]} "
+                    f"i {user.id}. Adres musi być unikalny.")
+            seen[user.network_id] = user.id
+
+    def set_admin(self, user_id: str) -> UserProfile:
+        """
+        Przekazuje administrację innemu użytkownikowi.
+
+        To jedyne dodatkowe prawo administratora: tylko obecny
+        administrator, w swoim systemie, może wskazać następcę.
+        Administrator nie ma dużo większych praw niż reszta i nie może
+        ingerować w książkę ani system innego użytkownika.
+        """
+        if not self.is_self_admin:
+            raise PermissionError(
+                "Administrator jest tylko jeden "
+                f"({self.admin_id}) i tylko on może przekazać "
+                "administrację w swoim systemie.")
+        user_id = user_id.lower()
+        target = self.self_user if user_id == self.self_user.id \
+            else self.get(user_id)
+        if target is None:
+            raise ValueError(
+                f"Użytkownik '{user_id}' nie istnieje w książce "
+                "adresowej.")
+        admin_permissions = (ROOT_PERMISSION, WRITE_EXTERNAL_STORAGE)
+        # Zdejmij uprawnienia z dotychczasowego administratora (ja).
+        object.__setattr__(self, "self_user", dataclass_replace(
+            self.self_user,
+            permissions=tuple(p for p in self.self_user.permissions
+                              if p not in admin_permissions)))
+        if user_id == self.self_user.id:
+            updated = dataclass_replace(
+                self.self_user, permissions=admin_permissions)
+            object.__setattr__(self, "self_user", updated)
+        else:
+            updated = dataclass_replace(
+                target, permissions=admin_permissions)
+            self.users[user_id] = updated
+        object.__setattr__(self, "admin_id", user_id)
+        self._validate_single_admin()
+        return updated
+
+    @classmethod
+    def load(cls, path: str | Path) -> "AddressBook":
+        path = Path(path)
+        if not path.exists():
+            raise FileNotFoundError(
+                f"Brak książki adresowej: {path}. Skopiuj "
+                "address_book.example.json jako address_book.json "
+                "i zdefiniuj w niej użytkowników.")
+        return cls.from_dict(json.loads(path.read_text(encoding="utf-8")))
+
+    def get(self, user_id: str) -> UserProfile | None:
+        return self.users.get(user_id.lower())
+
+    def can_connect(self, user_id: str) -> bool:
+        """True tylko dla aktywnego znajomego z książki adresowej."""
+        user = self.get(user_id)
+        return bool(user and user.can_connect)
+
+    def require_friend(self, user_id: str) -> UserProfile:
+        """
+        Zwraca profil znajomego albo zgłasza PermissionError.
+
+        To jest egzekwowanie reguły braku połączenia user-to-user
+        z osobą, która nie jest zdefiniowana jako znajomy.
+        """
+        user_id = user_id.lower()
+        if user_id == self.self_user.id:
+            raise PermissionError(
+                "Brak połączenia: nie możesz połączyć się sam ze sobą.")
+        user = self.get(user_id)
+        if user is None:
+            raise PermissionError(
+                f"Brak połączenia: użytkownik '{user_id}' nie jest "
+                "zdefiniowany w książce adresowej.")
+        if user.relation is not Relation.FRIEND:
+            raise PermissionError(
+                f"Brak połączenia: użytkownik '{user_id}' nie jest "
+                f"oznaczony jako znajomy "
+                f"(relation={user.relation.value}).")
+        if not user.enabled:
+            raise PermissionError(
+                f"Brak połączenia: znajomy '{user_id}' jest wyłączony "
+                "(enabled=false).")
+        return user
+
+    def friends(self) -> list[UserProfile]:
+        return [u for u in self.users.values() if u.can_connect]
+
+    # -- swobodne dodawanie i usuwanie użytkowników -------------------------
+
+    def add_user(self, user: UserProfile, *, replace: bool = False
+                 ) -> UserProfile:
+        """Dodaje użytkownika; istniejącego nadpisuje tylko z replace=True."""
+        if user.id == self.self_user.id:
+            raise ValueError("Nie można dodać właściciela książki "
+                             "adresowej jako kontaktu.")
+        if user.relation is Relation.SELF:
+            raise ValueError("Kontakt nie może mieć relation='self'.")
+        if user.id in self.users and not replace:
+            raise ValueError(
+                f"Użytkownik '{user.id}' już istnieje w książce adresowej. "
+                "Użyj --replace, aby nadpisać jego definicję.")
+        existing = self.users.get(user.id)
+        # W swoim systemie każdy swobodnie dodaje adresy sieciowe.
+        self.users[user.id] = user
+        try:
+            self._validate_unique_network_ids()
+            self._validate_single_admin()
+        except ValueError:
+            if existing is None:
+                del self.users[user.id]
+            else:
+                self.users[user.id] = existing
+            raise
+        return user
+
+    def set_network_id(self, user_id: str, network_id: str) -> UserProfile:
+        """
+        Ustawia/zmienia unikalny adres sieciowy użytkownika.
+
+        Każdy użytkownik robi to swobodnie w swoim systemie, we własnej
+        książce adresowej. Obcy użytkownik nie ma jak ingerować w cudzą
+        książkę: protokół nie przyjmuje zdalnych komend ustawień.
+        """
+        normalized = normalize_network_id(network_id)
+        user_id = user_id.lower()
+        if user_id == self.self_user.id:
+            updated = dataclass_replace(self.self_user,
+                                        network_id=normalized)
+            old = self.self_user
+            object.__setattr__(self, "self_user", updated)
+            try:
+                self._validate_unique_network_ids()
+            except ValueError:
+                object.__setattr__(self, "self_user", old)
+                raise
+            return updated
+        user = self.get(user_id)
+        if user is None:
+            raise ValueError(
+                f"Użytkownik '{user_id}' nie istnieje w książce "
+                "adresowej.")
+        updated = dataclass_replace(user, network_id=normalized)
+        self.users[user_id] = updated
+        try:
+            self._validate_unique_network_ids()
+        except ValueError:
+            self.users[user_id] = user
+            raise
+        return updated
+
+    def remove_user(self, user_id: str) -> UserProfile:
+        """Usuwa użytkownika z książki adresowej."""
+        user_id = user_id.lower()
+        if user_id == self.self_user.id:
+            raise ValueError("Nie można usunąć właściciela książki "
+                             "adresowej.")
+        try:
+            return self.users.pop(user_id)
+        except KeyError:
+            raise ValueError(
+                f"Użytkownik '{user_id}' nie istnieje w książce "
+                "adresowej.") from None
+
+    def set_relation(self, user_id: str, relation: Relation) -> UserProfile:
+        """Zmienia relację, np. kontakt -> znajomy albo znajomy -> blocked."""
+        user = self.get(user_id)
+        if user is None:
+            raise ValueError(
+                f"Użytkownik '{user_id}' nie istnieje w książce "
+                "adresowej.")
+        if relation is Relation.SELF:
+            raise ValueError("Kontakt nie może mieć relation='self'.")
+        updated = dataclass_replace(user, relation=relation)
+        self.users[user.id] = updated
+        return updated
+
+    def to_dict(self) -> dict:
+        return {
+            "self": self.self_user.to_dict(),
+            "admin_id": self.admin_id,
+            "users": [u.to_dict() for u in self.users.values()],
+        }
+
+    def save(self, path: str | Path) -> None:
+        """Zapisuje książkę adresową atomowo (plik tymczasowy + podmiana)."""
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(
+            json.dumps(self.to_dict(), ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8")
+        os.replace(tmp, path)
+
+
+def resolve_passphrase(user: UserProfile,
+                       fallback: str | None) -> str | None:
+    """
+    Hasło dla pary użytkowników: najpierw zmienna środowiskowa wskazana
+    w książce adresowej, potem hasło ogólne podane przy uruchomieniu.
+    """
+    if user.passphrase_env:
+        value = os.environ.get(user.passphrase_env)
+        if value:
+            return value
+        raise ValueError(
+            f"Dla użytkownika {user.id} ustaw zmienną środowiskową "
+            f"{user.passphrase_env} z hasłem wspólnym dla Waszej pary.")
+    return fallback
+
+
+# ---------------------------------------------------------------------------
+# Swobodne zarządzanie połączeniem: stany, dzwonek, akceptacja/odrzucenie
+# ---------------------------------------------------------------------------
+
+class Availability(str, Enum):
+    """
+    Dostępność użytkownika.
+
+    DISABLED jest stanem domyślnym każdego użytkownika: brak połączenia
+    audio i wyłączony mikrofon. DND ("nie przeszkadzać") działa tak samo,
+    z tym wyjątkiem, że przy połączeniu przychodzącym od znajomego nadal
+    słychać dzwoneczek (ciszej i rzadziej), a użytkownik może połączenie
+    zaakceptować albo odrzucić. W stanie DISABLED dzwonek też słychać —
+    bez akceptacji nie płynie żadne audio.
+    """
+
+    DISABLED = "disabled"
+    DND = "dnd"
+
+    @property
+    def label_pl(self) -> str:
+        return {
+            Availability.DISABLED: "disabled (domyślnie)",
+            Availability.DND: "nie przeszkadzać (DND)",
+        }[self]
+
+    @property
+    def bell_interval_seconds(self) -> float:
+        return 4.0 if self is Availability.DND else 2.0
+
+    @property
+    def bell_volume(self) -> float:
+        return 0.10 if self is Availability.DND else 0.25
+
+
+class CallState(str, Enum):
+    IDLE = "idle"            # brak połączenia (stan disabled)
+    CALLING = "calling"      # inicjuję połączenie, czekam na decyzję
+    RINGING = "ringing"      # połączenie przychodzące, dzwoneczek gra
+    CONNECTED = "connected"  # połączenie zaakceptowane, audio dozwolone
+
+
+@dataclass
+class CallManager:
+    """
+    Maszyna stanów jednego połączenia 1:1 ze znajomym.
+
+    Każdy użytkownik może inicjować połączenie (initiate) i zakończyć je
+    w dowolnym stanie (end). Połączenie przychodzące wymaga akceptacji
+    (accept); można je też odrzucić (reject). Po timeout dzwonienia
+    połączenie wraca do stanu IDLE/disabled.
+    """
+
+    peer_id: str
+    availability: Availability = Availability.DISABLED
+    ring_timeout_seconds: float = 30.0
+    state: CallState = CallState.IDLE
+    call_id: str | None = None
+    _deadline: float | None = None
+    _lock: threading.RLock = field(default_factory=threading.RLock,
+                                   repr=False)
+
+    @property
+    def audio_allowed(self) -> bool:
+        """Audio płynie wyłącznie po akceptacji połączenia."""
+        return self.state is CallState.CONNECTED
+
+    @property
+    def should_ring(self) -> bool:
+        """
+        Dzwoneczek słychać przy połączeniu przychodzącym także
+        w trybie DND i w domyślnym stanie disabled.
+        """
+        return self.state is CallState.RINGING
+
+    def toggle_dnd(self) -> Availability:
+        with self._lock:
+            self.availability = (
+                Availability.DISABLED
+                if self.availability is Availability.DND
+                else Availability.DND)
+            return self.availability
+
+    def initiate(self, now: float | None = None) -> str:
+        """Inicjuj połączenie; zwraca nowe call_id."""
+        with self._lock:
+            if self.state is not CallState.IDLE:
+                raise RuntimeError(
+                    f"Nie można inicjować połączenia w stanie "
+                    f"{self.state.value}. Najpierw zakończ bieżące (e).")
+            now = time.monotonic() if now is None else now
+            self.call_id = os.urandom(8).hex()
+            self.state = CallState.CALLING
+            self._deadline = now + self.ring_timeout_seconds
+            return self.call_id
+
+    def on_invite(self, call_id: str, now: float | None = None) -> str:
+        """
+        Obsługa zaproszenia od znajomego. Zwraca akcję:
+        ring / duplicate / accept_again / busy.
+        """
+        with self._lock:
+            now = time.monotonic() if now is None else now
+            if self.state is CallState.IDLE:
+                self.call_id = call_id
+                self.state = CallState.RINGING
+                self._deadline = now + self.ring_timeout_seconds
+                return "ring"
+            if call_id == self.call_id:
+                if self.state is CallState.RINGING:
+                    return "duplicate"
+                if self.state is CallState.CONNECTED:
+                    return "accept_again"
+            return "busy"
+
+    def accept(self) -> str:
+        with self._lock:
+            if self.state is not CallState.RINGING or not self.call_id:
+                raise RuntimeError("Brak połączenia przychodzącego "
+                                   "do zaakceptowania.")
+            self.state = CallState.CONNECTED
+            self._deadline = None
+            return self.call_id
+
+    def reject(self) -> str:
+        with self._lock:
+            if self.state is not CallState.RINGING or not self.call_id:
+                raise RuntimeError("Brak połączenia przychodzącego "
+                                   "do odrzucenia.")
+            call_id = self.call_id
+            self._reset()
+            return call_id
+
+    def end(self) -> str | None:
+        """Zakończ połączenie w dowolnym stanie; zwraca call_id lub None."""
+        with self._lock:
+            if self.state is CallState.IDLE:
+                return None
+            call_id = self.call_id
+            self._reset()
+            return call_id
+
+    def on_accept(self, call_id: str) -> bool:
+        with self._lock:
+            if self.state is CallState.CALLING and call_id == self.call_id:
+                self.state = CallState.CONNECTED
+                self._deadline = None
+                return True
+            return False
+
+    def on_remote_end(self, call_id: str) -> bool:
+        """Odrzucenie, zajętość albo zakończenie przez drugą stronę."""
+        with self._lock:
+            if self.state is not CallState.IDLE and call_id == self.call_id:
+                self._reset()
+                return True
+            return False
+
+    def tick(self, now: float | None = None) -> str | None:
+        """Timeout dzwonienia; zwraca 'timeout' albo None."""
+        with self._lock:
+            now = time.monotonic() if now is None else now
+            if (self.state in (CallState.CALLING, CallState.RINGING)
+                    and self._deadline is not None
+                    and now >= self._deadline):
+                self._reset()
+                return "timeout"
+            return None
+
+    def _reset(self) -> None:
+        self.state = CallState.IDLE
+        self.call_id = None
+        self._deadline = None
+
+
+def make_bell_pcm(volume: float = 0.25, frequency: float = 880.0,
+                  duration_seconds: float = 0.45,
+                  sample_rate: int = SAMPLE_RATE) -> bytes:
+    """Krótki dzwoneczek PCM16: sinus z opadającą obwiednią."""
+    count = int(sample_rate * duration_seconds)
+    samples = array("h")
+    for i in range(count):
+        envelope = math.exp(-4.0 * i / count)
+        value = volume * envelope * math.sin(
+            2.0 * math.pi * frequency * i / sample_rate)
+        samples.append(max(-32767, min(32767, int(value * 32767))))
+    if sys.byteorder == "big":
+        samples.byteswap()
+    return samples.tobytes()
+
+
+def incoming_call_announcement(user: UserProfile) -> str:
+    """
+    Krótka informacja do dzwonka: kto próbuje się połączyć.
+
+    Nazwa pochodzi wyłącznie z lokalnej książki adresowej, nigdy
+    z danych przysłanych przez dzwoniącego.
+    """
+    return (f"Połączenie przychodzące od: {user.display_name} ({user.id}). "
+            "odbierz albo odrzuć.")
+
+
+def speak_announcement(text: str) -> bool:
+    """
+    Wypowiada komunikat systemowym TTS, jeśli jest dostępny
+    (espeak-ng/espeak na Linuksie, say na macOS, SAPI na Windows).
+    Zwraca False, gdy żaden syntezator nie jest dostępny — wtedy
+    informacja o dzwoniącym jest tylko wypisana w terminalu.
+    """
+    commands: list[list[str]] = []
+    for tool in ("espeak-ng", "espeak"):
+        path = shutil.which(tool)
+        if path:
+            commands.append([path, "-v", "pl", text])
+            break
+    if shutil.which("say"):
+        commands.append(["say", text])
+    if sys.platform.startswith("win"):
+        script = ("Add-Type -AssemblyName System.Speech; "
+                  "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+                  "$s.Speak([Console]::In.ReadToEnd())")
+        commands.append(["powershell", "-NoProfile", "-Command", script])
+
+    for command in commands:
+        try:
+            result = subprocess.run(
+                command, input=text if sys.platform.startswith("win")
+                else None, text=True, timeout=15,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if result.returncode == 0:
+            return True
+    return False
+
+
+# ---------------------------------------------------------------------------
+# Kryptografia
+# ---------------------------------------------------------------------------
+
+def derive_key(passphrase: str) -> bytes:
+    """Wyprowadza klucz AES-256 z hasła współdzielonego przez rozmówców."""
+    if len(passphrase) < 12:
+        raise ValueError("Hasło powinno mieć co najmniej 12 znaków.")
+    kdf = PBKDF2HMAC(
+        algorithm=hashes.SHA256(),
+        length=KEY_BYTES,
+        salt=KDF_SALT,
+        iterations=KDF_ITERATIONS,
+    )
+    return kdf.derive(passphrase.encode("utf-8"))
+
+
+def encode_user_id(user_id: str) -> bytes:
+    if not USER_ID_RE.match(user_id):
+        raise ValueError(f"Nieprawidłowe id użytkownika: {user_id!r}")
+    return user_id.encode("ascii").ljust(USER_ID_BYTES, b"\x00")
+
+
+def decode_user_id(raw: bytes) -> str:
+    return raw.split(b"\x00", 1)[0].decode("ascii", errors="strict")
+
+
+def peek_sender_id(data: bytes) -> str:
+    """
+    Czyta identyfikator nadawcy z jawnego nagłówka, bez odszyfrowywania.
+
+    Dzięki temu pakiety od osób spoza listy znajomych odrzucamy od razu.
+    Sam nagłówek nie dowodzi tożsamości — dowodzi jej dopiero poprawne
+    odszyfrowanie AES-GCM hasłem wspólnym dla tej pary użytkowników.
+    """
+    return peek_sender_identity(data)[0]
+
+
+def peek_sender_identity(data: bytes) -> tuple[str, str]:
+    """Czyta (id nadawcy, unikalny adres sieciowy) z jawnego nagłówka."""
+    if len(data) < HEADER.size:
+        raise ValueError("Pakiet jest za krótki.")
+    magic, version, _kind, raw_sender, raw_network, *_ = \
+        HEADER.unpack_from(data)
+    if magic != MAGIC:
+        raise ValueError("Nieprawidłowy format pakietu.")
+    if version != VERSION:
+        raise ValueError(f"Nieobsługiwana wersja protokołu: {version}")
+    sender_id = decode_user_id(raw_sender)
+    if not USER_ID_RE.match(sender_id):
+        raise ValueError("Nieprawidłowy identyfikator nadawcy.")
+    network_id = raw_network.split(b"\x00", 1)[0].decode(
+        "ascii", errors="strict")
+    return sender_id, normalize_network_id(network_id) if network_id else ""
+
+
+def peek_packet_kind(data: bytes) -> int:
+    if len(data) < HEADER.size:
+        raise ValueError("Pakiet jest za krótki.")
+    magic, version, kind, *_ = HEADER.unpack_from(data)
+    if magic != MAGIC or version != VERSION:
+        raise ValueError("Nieprawidłowy format pakietu.")
+    if kind not in (KIND_AUDIO, KIND_CONTROL):
+        raise ValueError(f"Nieznany rodzaj pakietu: {kind}")
+    return kind
+
+
+class PacketCipher:
+    """Szyfruje i odszyfrowuje pojedyncze ramki audio (AES-256-GCM)."""
+
+    def __init__(self, passphrase: str, sender_id: str = "local",
+                 session_id: bytes | None = None,
+                 sender_network_id: str = "") -> None:
+        self._aesgcm = AESGCM(derive_key(passphrase))
+        self.sender_id = sender_id
+        self.sender_network_id = (normalize_network_id(sender_network_id)
+                                  if sender_network_id else "")
+        self.session_id = session_id or os.urandom(8)
+        if len(self.session_id) != 8:
+            raise ValueError("session_id musi mieć dokładnie 8 bajtów.")
+
+    def encrypt_frame(self, sequence: int, pcm: bytes,
+                      timestamp_ms: int | None = None) -> bytes:
+        return self._encrypt(sequence, pcm, KIND_AUDIO, timestamp_ms)
+
+    def encrypt_control(self, sequence: int, message: dict,
+                        timestamp_ms: int | None = None) -> bytes:
+        """Pakiet sterujący: invite/ringing/accept/reject/busy/end."""
+        if message.get("type") not in CONTROL_TYPES:
+            raise ValueError(
+                f"Nieznany typ komunikatu: {message.get('type')}. "
+                "Obcy użytkownik nie może ingerować w ustawienia "
+                "książki ani systemu innego użytkownika.")
+        payload = json.dumps(message, separators=(",", ":")).encode("utf-8")
+        return self._encrypt(sequence, payload, KIND_CONTROL, timestamp_ms)
+
+    def _encrypt(self, sequence: int, payload: bytes, kind: int,
+                 timestamp_ms: int | None = None) -> bytes:
+        if timestamp_ms is None:
+            timestamp_ms = int(time.time() * 1000)
+        nonce = os.urandom(NONCE_BYTES)
+        payload_length = NONCE_BYTES + len(payload) + 16
+        header = HEADER.pack(
+            MAGIC, VERSION, kind, encode_user_id(self.sender_id),
+            self.sender_network_id.encode("ascii").ljust(
+                NETWORK_ID_BYTES, b"\x00"),
+            self.session_id, sequence, timestamp_ms, payload_length,
+        )
+        ciphertext = self._aesgcm.encrypt(nonce, payload, header)
+        return header + nonce + ciphertext
+
+    def decrypt_packet(self, data: bytes) -> VoicePacket:
+        if len(data) < HEADER.size + NONCE_BYTES + 16:
+            raise ValueError("Pakiet jest za krótki.")
+        magic, version, kind, raw_sender, raw_network, session_id, \
+            sequence, timestamp_ms, payload_length = HEADER.unpack_from(data)
+        if magic != MAGIC:
+            raise ValueError("Nieprawidłowy format pakietu.")
+        if version != VERSION:
+            raise ValueError(f"Nieobsługiwana wersja protokołu: {version}")
+        payload = data[HEADER.size:]
+        if len(payload) != payload_length:
+            raise ValueError("Długość pakietu nie zgadza się z nagłówkiem.")
+        nonce, ciphertext = payload[:NONCE_BYTES], payload[NONCE_BYTES:]
+        try:
+            pcm = self._aesgcm.decrypt(nonce, ciphertext, data[:HEADER.size])
+        except InvalidTag as exc:
+            raise ValueError("Błędne hasło albo uszkodzony pakiet.") from exc
+        network_id = raw_network.split(b"\x00", 1)[0].decode(
+            "ascii", errors="strict")
+        return VoicePacket(
+            session_id, sequence, timestamp_ms, pcm,
+            sender_id=decode_user_id(raw_sender), kind=kind,
+            network_id=(normalize_network_id(network_id)
+                        if network_id else ""))
+
+
+def parse_control(packet: VoicePacket) -> dict:
+    """Dekoduje odszyfrowany pakiet sterujący do słownika."""
+    if packet.kind != KIND_CONTROL:
+        raise ValueError("To nie jest pakiet sterujący.")
+    message = json.loads(packet.pcm.decode("utf-8"))
+    if not isinstance(message, dict) \
+            or message.get("type") not in CONTROL_TYPES \
+            or not isinstance(message.get("call_id"), str):
+        raise ValueError("Nieprawidłowy komunikat sterujący.")
+    return message
+
+
+# ---------------------------------------------------------------------------
+# Ochrona przed powtórkami i jitter buffer
+# ---------------------------------------------------------------------------
+
+class ReplayWindow:
+    """Odrzuca duplikaty i bardzo stare pakiety w obrębie sesji."""
+
+    def __init__(self, window: int = 128) -> None:
+        self.window = window
+        self._highest: dict[bytes, int] = {}
+        self._seen: dict[bytes, set[int]] = {}
+
+    def accept(self, packet: VoicePacket) -> bool:
+        seen = self._seen.setdefault(packet.session_id, set())
+        highest = self._highest.get(packet.session_id, -1)
+        if packet.sequence in seen:
+            return False
+        if packet.sequence <= highest - self.window:
+            return False
+        seen.add(packet.sequence)
+        if packet.sequence > highest:
+            self._highest[packet.session_id] = packet.sequence
+            cutoff = packet.sequence - self.window
+            self._seen[packet.session_id] = {s for s in seen if s > cutoff}
+        return True
+
+
+@dataclass
+class JitterBuffer:
+    """Układa pakiety w kolejności numerów, pomijając zbyt długie luki."""
+
+    max_packets: int = 5
+    _session_id: bytes | None = None
+    _expected: int | None = None
+    _heap: list[tuple[int, VoicePacket]] = field(default_factory=list)
+
+    def push(self, packet: VoicePacket) -> list[VoicePacket]:
+        if packet.session_id != self._session_id:
+            self._session_id = packet.session_id
+            self._expected = packet.sequence
+            self._heap.clear()
+
+        assert self._expected is not None
+        if packet.sequence < self._expected:
+            return []
+
+        heapq.heappush(self._heap, (packet.sequence, packet))
+        ready: list[VoicePacket] = []
+
+        while self._heap:
+            if self._heap[0][0] == self._expected:
+                _, item = heapq.heappop(self._heap)
+                ready.append(item)
+                self._expected += 1
+            elif len(self._heap) > self.max_packets:
+                self._expected = self._heap[0][0]
+            else:
+                break
+        return ready
+
+
+def rms_level(pcm: bytes) -> float:
+    """Poziom głośności ramki PCM16 (do prostego VAD)."""
+    samples = array("h")
+    samples.frombytes(pcm[:len(pcm) - (len(pcm) % 2)])
+    if sys.byteorder == "big":
+        samples.byteswap()
+    if not samples:
+        return 0.0
+    return (sum(s * s for s in samples) / len(samples)) ** 0.5
+
+
+# ---------------------------------------------------------------------------
+# Silnik komunikatora (sieć + audio)
+# ---------------------------------------------------------------------------
+
+class Communicator:
+    """
+    Sesja 1:1 z wybranym znajomym z książki adresowej.
+
+    Konstruktor odmawia utworzenia sesji, jeśli `peer_user_id` nie jest
+    aktywnym znajomym. Odbiornik odrzuca pakiety od każdego innego
+    nadawcy, także od pozostałych znajomych (to sesja z jedną osobą).
+    """
+
+    def __init__(self, *, address_book: AddressBook, peer_user_id: str,
+                 peer: tuple[str, int] | None = None,
+                 listen_port: int = 5005,
+                 passphrase: str | None = None,
+                 config: ChannelConfig | None = None,
+                 input_device: int | str | None = None,
+                 output_device: int | str | None = None,
+                 dnd: bool = False,
+                 voice_announcement: bool = True,
+                 address_book_path: str | Path | None = None) -> None:
+        self.address_book = address_book
+        self.address_book_path = address_book_path
+        # Egzekwowanie reguły: bez wpisu "znajomy" nie ma połączenia.
+        self.peer_user = address_book.require_friend(peer_user_id)
+        self.peer = peer or self.peer_user.endpoint()
+        self.listen_port = listen_port
+        self.config = config or ChannelConfig()
+        self.input_device = input_device
+        self.output_device = output_device
+        self._fallback_passphrase = passphrase
+
+        pair_passphrase = resolve_passphrase(self.peer_user, passphrase)
+        if not pair_passphrase:
+            raise ValueError(
+                "Brak hasła dla tej pary użytkowników: ustaw "
+                "passphrase_env w książce adresowej albo podaj hasło "
+                "przy uruchomieniu.")
+        if not address_book.self_user.network_id:
+            raise ValueError(
+                "Brak unikalnego adresu sieciowego właściciela książki. "
+                "Dodaj go w swoim systemie: --set-network-id "
+                f"{address_book.self_user.id} AA:BB:CC:DD:EE:FF")
+        if not self.peer_user.network_id:
+            raise ValueError(
+                f"Znajomy {self.peer_user.id} nie ma unikalnego adresu "
+                "sieciowego. Dodaj go w swoim systemie: --set-network-id "
+                f"{self.peer_user.id} AA:BB:CC:DD:EE:FF")
+        self.cipher = PacketCipher(
+            pair_passphrase, sender_id=address_book.self_user.id,
+            sender_network_id=address_book.self_user.network_id)
+        self._receive_cipher = PacketCipher(
+            pair_passphrase, sender_id=self.peer_user.id,
+            sender_network_id=self.peer_user.network_id)
+
+        # Domyślnie disabled: brak połączenia, dopóki ktoś go nie
+        # zainicjuje, a druga strona nie zaakceptuje.
+        self.call = CallManager(
+            peer_id=self.peer_user.id,
+            availability=(Availability.DND if dnd
+                          else Availability.DISABLED))
+        self.replay = ReplayWindow()
+        self.jitter = JitterBuffer(max_packets=self.config.jitter_packets)
+        self.transmitting = threading.Event()
+        self.stop_event = threading.Event()
+        self._sequence = 0
+        self._control_sequence = 0
+        self._control_lock = threading.Lock()
+        self._stream_lock = threading.Lock()
+        self._ringing_notified_for: str | None = None
+        self.voice_announcement = voice_announcement
+        self._announced_call_id: str | None = None
+        self._send_queue: queue.Queue[bytes] = queue.Queue(maxsize=50)
+        self._play_queue: queue.Queue[bytes] = queue.Queue(maxsize=50)
+        self._known_sessions: set[bytes] = set()
+        self._rejected_senders: set[str] = set()
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(("0.0.0.0", listen_port))
+        self.sock.settimeout(0.5)
+
+    def authorized_cipher(self, sender_id: str,
+                          network_id: str | None = None
+                          ) -> PacketCipher | None:
+        """
+        Zwraca szyfr tylko wtedy, gdy nadawca jest wybranym znajomym
+        z książki adresowej i jego unikalny adres sieciowy zgadza się
+        z wpisem w książce. Inaczej None.
+        """
+        if sender_id != self.peer_user.id:
+            return None
+        if not self.address_book.can_connect(sender_id):
+            return None
+        if network_id is not None \
+                and network_id != self.peer_user.network_id:
+            return None
+        return self._receive_cipher
+
+    # -- swobodne zarządzanie połączeniem -----------------------------------
+
+    def switch_peer(self, user_id: str) -> None:
+        """
+        Przełącza sesję na innego znajomego, np. po komendzie
+        "zadzwon do bakita". Dozwolone tylko w stanie disabled;
+        nieznajomy jest odrzucany regułą książki adresowej.
+        """
+        if self.call.state is not CallState.IDLE:
+            raise RuntimeError(
+                "Najpierw zakończ bieżące połączenie komendą rozlacz.")
+        peer_user = self.address_book.require_friend(user_id)
+        if peer_user.id == self.peer_user.id:
+            return
+        pair_passphrase = resolve_passphrase(
+            peer_user, self._fallback_passphrase)
+        if not pair_passphrase:
+            raise ValueError(
+                f"Brak hasła dla pary z użytkownikiem {peer_user.id}.")
+        self.peer_user = peer_user
+        self.peer = peer_user.endpoint()
+        if not peer_user.network_id:
+            raise ValueError(
+                f"Znajomy {peer_user.id} nie ma unikalnego adresu "
+                "sieciowego. Dodaj go w swoim systemie: --set-network-id "
+                f"{peer_user.id} AA:BB:CC:DD:EE:FF")
+        self.cipher = PacketCipher(
+            pair_passphrase, sender_id=self.address_book.self_user.id,
+            sender_network_id=self.address_book.self_user.network_id or "")
+        self._receive_cipher = PacketCipher(
+            pair_passphrase, sender_id=peer_user.id,
+            sender_network_id=peer_user.network_id)
+        self.call.peer_id = peer_user.id
+        self._known_sessions.clear()
+        self._rejected_senders.clear()
+        self._announced_call_id = None
+        print(f"Wybrany znajomy: {peer_user.display_name} ({peer_user.id}).")
+
+    def _send_control(self, message_type: str, call_id: str,
+                      text: str | None = None) -> None:
+        message = {
+            "type": message_type,
+            "call_id": call_id,
+            "from": self.address_book.self_user.id,
+            "to": self.peer_user.id,
+            "ts": int(time.time() * 1000),
+        }
+        if text is not None:
+            message["text"] = text
+        with self._control_lock:
+            packet = self.cipher.encrypt_control(
+                self._control_sequence, message)
+            self._control_sequence += 1
+        try:
+            self.sock.sendto(packet, self.peer)
+        except OSError as exc:
+            print(f"\nBłąd wysyłania komunikatu: {exc}", file=sys.stderr)
+
+    def initiate_call(self) -> None:
+        """Inicjuj połączenie ze znajomym (dostępne dla każdego)."""
+        try:
+            call_id = self.call.initiate()
+        except RuntimeError as exc:
+            print(exc)
+            return
+        self._ringing_notified_for = None
+        self._send_control("invite", call_id)
+        print(f"Dzwonię do {self.peer_user.display_name} "
+              f"({self.peer_user.id})… czekam na akceptację "
+              f"(e = zakończ).")
+
+    def accept_call(self) -> None:
+        try:
+            call_id = self.call.accept()
+        except RuntimeError as exc:
+            print(exc)
+            return
+        self._send_control("accept", call_id)
+        print("Połączenie zaakceptowane. Enter = nadawanie PTT, "
+              "e = zakończ.")
+
+    def reject_call(self) -> None:
+        try:
+            call_id = self.call.reject()
+        except RuntimeError as exc:
+            print(exc)
+            return
+        self._send_control("reject", call_id)
+        print("Połączenie odrzucone. Stan: disabled.")
+
+    def end_call(self, *, notify: bool = True) -> None:
+        """Zakończ połączenie w dowolnym stanie (dostępne dla każdego)."""
+        call_id = self.call.end()
+        self.transmitting.clear()
+        if call_id is None:
+            print("Brak aktywnego połączenia. Stan: disabled.")
+            return
+        if notify:
+            self._send_control("end", call_id)
+        print("Połączenie zakończone. Stan: disabled.")
+
+    def send_text_message(self, text: str) -> None:
+        """
+        Wysyła tekst do rozmówcy po akceptacji połączenia; rozmówca
+        zobaczy go i usłyszy przez TTS głosem systemowym. To odpowiednik
+        "myślę do niego, co mam powiedzieć" bez mówienia na głos.
+        """
+        if not self.call.audio_allowed or not self.call.call_id:
+            print("Brak zaakceptowanego połączenia. Najpierw: "
+                  "zadzwon do <znajomy> i poczekaj na akceptację.")
+            return
+        self._send_control("message", self.call.call_id, text=text)
+        print(f"Ty (tekst/TTS): {text}")
+
+    def toggle_dnd(self) -> None:
+        availability = self.call.toggle_dnd()
+        print(f"Tryb: {availability.label_pl}. "
+              "Przy połączeniu od znajomego usłyszysz dzwoneczek "
+              "i zdecydujesz: odbierz albo odrzuć.")
+
+    def _handle_control(self, packet: VoicePacket) -> None:
+        try:
+            message = parse_control(packet)
+        except (ValueError, UnicodeDecodeError, json.JSONDecodeError):
+            return
+        if message.get("from") != self.peer_user.id \
+                or message.get("to") != self.address_book.self_user.id:
+            return
+        message_type = message["type"]
+        call_id = message["call_id"]
+
+        if message_type == "invite":
+            action = self.call.on_invite(call_id)
+            if action == "ring":
+                print(f"\n\a{incoming_call_announcement(self.peer_user)}")
+                print(f"Tryb: {self.call.availability.label_pl}.")
+                self._send_control("ringing", call_id)
+            elif action == "duplicate":
+                self._send_control("ringing", call_id)
+            elif action == "accept_again":
+                self._send_control("accept", call_id)
+            else:  # busy
+                self._send_control("busy", call_id)
+        elif message_type == "ringing":
+            if self.call.state is CallState.CALLING \
+                    and call_id == self.call.call_id \
+                    and self._ringing_notified_for != call_id:
+                self._ringing_notified_for = call_id
+                print(f"Dzwoni u {self.peer_user.display_name}…")
+        elif message_type == "accept":
+            if self.call.on_accept(call_id):
+                print(f"\n{self.peer_user.display_name} zaakceptował(a) "
+                      "połączenie. Enter = nadawanie PTT, e = zakończ.")
+        elif message_type == "message":
+            if self.call.audio_allowed and call_id == self.call.call_id:
+                text = str(message.get("text", ""))[:500]
+                if text:
+                    print(f"\n{self.peer_user.display_name} "
+                          f"(tekst/TTS): {text}")
+                    if self.voice_announcement:
+                        threading.Thread(
+                            target=speak_announcement, args=(text,),
+                            daemon=True).start()
+        elif message_type in ("reject", "busy", "end"):
+            if self.call.on_remote_end(call_id):
+                self.transmitting.clear()
+                label = {"reject": "odrzucił(a) połączenie",
+                         "busy": "jest zajęty(a)",
+                         "end": "zakończył(a) połączenie"}[message_type]
+                print(f"\n{self.peer_user.display_name} {label}. "
+                      "Stan: disabled.")
+
+    def _signaling_loop(self) -> None:
+        """Retransmisja zaproszenia i timeout dzwonienia."""
+        last_invite = 0.0
+        while not self.stop_event.is_set():
+            if self.call.tick() == "timeout":
+                self.transmitting.clear()
+                print("\nBrak odpowiedzi — połączenie wygasło. "
+                      "Stan: disabled.")
+            if self.call.state is CallState.CALLING and self.call.call_id:
+                now = time.monotonic()
+                if now - last_invite >= 2.0:
+                    last_invite = now
+                    self._send_control("invite", self.call.call_id)
+            self.stop_event.wait(0.25)
+
+    # -- wątki sieciowe -----------------------------------------------------
+
+    def _sender_loop(self) -> None:
+        while not self.stop_event.is_set():
+            try:
+                pcm = self._send_queue.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            packet = self.cipher.encrypt_frame(self._sequence, pcm)
+            self._sequence += 1
+            try:
+                self.sock.sendto(packet, self.peer)
+            except OSError as exc:
+                print(f"\nBłąd wysyłania: {exc}", file=sys.stderr)
+
+    def _receiver_loop(self) -> None:
+        while not self.stop_event.is_set():
+            try:
+                data, address = self.sock.recvfrom(65_535)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+
+            try:
+                sender_id, network_id = peek_sender_identity(data)
+            except (ValueError, UnicodeDecodeError):
+                continue  # obcy ruch UDP: ignorujemy
+
+            cipher = self.authorized_cipher(sender_id, network_id)
+            if cipher is None:
+                if sender_id not in self._rejected_senders:
+                    self._rejected_senders.add(sender_id)
+                    print(f"\nOdrzucono połączenie od '{sender_id}': "
+                          "nie jest wybranym znajomym z książki adresowej.")
+                continue
+
+            try:
+                packet = cipher.decrypt_packet(data)
+            except ValueError:
+                continue
+            if packet.sender_id != sender_id:
+                continue
+            if packet.kind == KIND_CONTROL:
+                self._handle_control(packet)
+                continue
+            # Audio tylko po akceptacji połączenia; w stanie disabled,
+            # dzwonienia i DND ramki głosowe są odrzucane.
+            if not self.call.audio_allowed:
+                continue
+            if not self.replay.accept(packet):
+                continue
+            if packet.session_id not in self._known_sessions:
+                self._known_sessions.add(packet.session_id)
+                print(f"\nPołączono ze znajomym "
+                      f"{self.peer_user.display_name} ({self.peer_user.id}) "
+                      f"z adresu {address[0]}:{address[1]}")
+            for ready in self.jitter.push(packet):
+                try:
+                    self._play_queue.put_nowait(ready.pcm)
+                except queue.Full:
+                    pass
+
+    # -- audio --------------------------------------------------------------
+
+    def run(self, always_on: bool = False, auto_call: bool = False) -> None:
+        try:
+            import sounddevice as sd
+        except ImportError as exc:
+            raise SystemExit(
+                "Brakuje pakietu sounddevice. Zainstaluj zależności:\n"
+                "  pip install -r requirements.txt"
+            ) from exc
+
+        if always_on:
+            self.transmitting.set()
+
+        def on_input(indata, frames, time_info, status) -> None:
+            if status:
+                print(f"\nAudio wejście: {status}", file=sys.stderr)
+            if not self.transmitting.is_set() \
+                    or not self.call.audio_allowed:
+                return
+            pcm = bytes(indata)
+            if self.config.vad_threshold > 0 and \
+                    rms_level(pcm) < self.config.vad_threshold:
+                return
+            try:
+                self._send_queue.put_nowait(pcm)
+            except queue.Full:
+                pass
+
+        def playback_loop(stream) -> None:
+            while not self.stop_event.is_set():
+                try:
+                    pcm = self._play_queue.get(timeout=0.2)
+                except queue.Empty:
+                    continue
+                try:
+                    with self._stream_lock:
+                        stream.write(pcm)
+                except Exception:
+                    break
+
+        def bell_loop(stream) -> None:
+            # Dzwoneczek gra także w DND i w domyślnym stanie disabled,
+            # dopóki użytkownik nie zaakceptuje albo nie odrzuci.
+            while not self.stop_event.is_set():
+                if self.call.should_ring:
+                    # Najpierw krótka informacja, kto próbuje się
+                    # połączyć, potem dzwoneczek.
+                    if self.voice_announcement \
+                            and self._announced_call_id != self.call.call_id:
+                        self._announced_call_id = self.call.call_id
+                        speak_announcement(
+                            incoming_call_announcement(self.peer_user))
+                    try:
+                        with self._stream_lock:
+                            stream.write(make_bell_pcm(
+                                volume=self.call.availability.bell_volume))
+                    except Exception:
+                        break
+                    self.stop_event.wait(
+                        self.call.availability.bell_interval_seconds)
+                else:
+                    self.stop_event.wait(0.2)
+
+        for target in (self._sender_loop, self._receiver_loop,
+                       self._signaling_loop):
+            threading.Thread(target=target, daemon=True).start()
+
+        print(f"Ja: {self.address_book.self_user.display_name} "
+              f"({self.address_book.self_user.id})")
+        print(f"Rozmówca (znajomy): {self.peer_user.display_name} "
+              f"({self.peer_user.id}), {self.peer[0]}:{self.peer[1]}")
+        print(f"Nasłuchuję na UDP/{self.listen_port}.")
+        print(f"Stan domyślny: {self.call.availability.label_pl} "
+              "(brak połączenia audio).")
+        print("Komendy (litera albo alias + Enter):")
+        print(command_help_text())
+
+        try:
+            with sd.RawInputStream(
+                    samplerate=self.config.sample_rate,
+                    blocksize=SAMPLES_PER_FRAME,
+                    dtype="int16", channels=self.config.channels,
+                    device=self.input_device, callback=on_input), \
+                    sd.RawOutputStream(
+                        samplerate=self.config.sample_rate,
+                        blocksize=SAMPLES_PER_FRAME,
+                        dtype="int16", channels=self.config.channels,
+                        device=self.output_device) as output:
+                threading.Thread(target=playback_loop, args=(output,),
+                                 daemon=True).start()
+                threading.Thread(target=bell_loop, args=(output,),
+                                 daemon=True).start()
+                if auto_call:
+                    self.initiate_call()
+                self._control_loop()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            if self.call.state is not CallState.IDLE:
+                self.end_call()
+            self.stop_event.set()
+            self.sock.close()
+            print("Zakończono.")
+
+    def _save_book(self) -> None:
+        if self.address_book_path:
+            self.address_book.save(self.address_book_path)
+
+    def _book_command(self, parsed: ParsedCommand) -> None:
+        """Komendy dostępne tylko w książce: dodaj, usun, dodaj adres."""
+        try:
+            if parsed.command == "add_user":
+                user = self.address_book.add_user(UserProfile(
+                    id=parsed.target_id or "",
+                    display_name=parsed.text or parsed.target_id or "",
+                    relation=Relation(parsed.argument or "acquaintance")))
+                self._save_book()
+                print(f"Dodano użytkownika {user.display_name} ({user.id}), "
+                      f"relacja: {user.relation.label_pl}. Adres sieciowy "
+                      f"dodasz komendą: dodaj adres {user.id} <MAC/IP>")
+            elif parsed.command == "remove_user":
+                user = self.address_book.remove_user(parsed.target_id or "")
+                self._save_book()
+                print(f"Usunięto użytkownika {user.display_name} "
+                      f"({user.id}) z książki adresowej.")
+            elif parsed.command == "add_network_id":
+                user = self.address_book.set_network_id(
+                    parsed.target_id or "", parsed.text or "")
+                self._save_book()
+                print(f"Adres sieciowy użytkownika {user.display_name} "
+                      f"({user.id}): {user.network_id}")
+        except (PermissionError, ValueError) as exc:
+            print(exc)
+
+    def _control_loop(self) -> None:
+        book_mode = BookMode()
+        while not self.stop_event.is_set():
+            try:
+                raw_command = input()
+            except EOFError:
+                return
+            parsed = parse_thought_command(
+                raw_command, self.address_book.users.values())
+            if parsed is None:
+                print(f"Nieznana komenda: {raw_command.strip()!r}. "
+                      "Dostępne komendy:")
+                print(command_help_text())
+                continue
+            command = parsed.command
+            if command == "q":
+                return
+            if command == "book":
+                book_mode.enter()
+                print("Książka adresowa. Dostępne komendy: polacz <id>, "
+                      "dodaj <id> [nazwa] [znajomy], usun <id>, "
+                      "dodaj adres <id> <MAC/IP>. Wyjście: wyjdz")
+                print_users(self.address_book)
+                continue
+            if command == "exit_book":
+                if book_mode.in_book:
+                    book_mode.exit()
+                    print("Wyszedłeś z książki adresowej.")
+                else:
+                    print("Nie jesteś w książce adresowej. "
+                          "Wejście: ksiazka, koniec programu: koniec.")
+                continue
+            hint = book_mode.blocked_hint(command)
+            if hint:
+                print(hint)
+                continue
+            if command in ("add_user", "remove_user", "add_network_id"):
+                self._book_command(parsed)
+            elif command == "say":
+                self.send_text_message(parsed.text or "")
+            elif command == "c":
+                if parsed.target_id:
+                    try:
+                        self.switch_peer(parsed.target_id)
+                    except (PermissionError, RuntimeError,
+                            ValueError) as exc:
+                        print(exc)
+                        continue
+                book_mode.exit()  # połączenie: wychodzisz z książki
+                self.initiate_call()
+            elif command == "a":
+                self.accept_call()
+            elif command == "r":
+                self.reject_call()
+            elif command == "e":
+                self.end_call()
+            elif command == "d":
+                self.toggle_dnd()
+            elif command == "":
+                if not self.call.audio_allowed:
+                    print("Brak zaakceptowanego połączenia. "
+                          "ksiazka = książka adresowa, odbierz = akceptuj przychodzące.")
+                elif self.transmitting.is_set():
+                    self.transmitting.clear()
+                    print("Nadawanie: wyłączone")
+                else:
+                    self.transmitting.set()
+                    print("Nadawanie: WŁĄCZONE")
+            else:
+                print(command_help_text())
+
+
+# ---------------------------------------------------------------------------
+# Autotest bez mikrofonu i sieci
+# ---------------------------------------------------------------------------
+
+def example_address_book() -> AddressBook:
+    return AddressBook.from_dict({
+        "admin_id": "armani",
+        "self": {"id": "armani", "display_name": "Armani",
+                 "network_id": "02:00:00:00:00:01",
+                 "permissions": [ROOT_PERMISSION, WRITE_EXTERNAL_STORAGE]},
+        "users": [
+            {"id": "bakita", "display_name": "Bakita", "relation": "friend",
+             "address": "192.168.1.24", "port": 5005,
+             "voice_profile": "bakita.voice",
+             "network_id": "02:00:00:00:00:02"},
+            {"id": "jan", "display_name": "Jan", "relation": "friend",
+             "address": "192.168.1.20", "port": 5005,
+             "network_id": "02:00:00:00:00:03"},
+            {"id": "ewa", "display_name": "Ewa",
+             "relation": "acquaintance", "address": "192.168.1.21",
+             "network_id": "02:00:00:00:00:04"},
+            {"id": "spam", "display_name": "Spam", "relation": "blocked",
+             "address": "192.168.1.22",
+             "network_id": "02:00:00:00:00:05"},
+        ],
+    })
+
+
+def self_test() -> None:
+    passphrase = "haslo-testowe-123"
+    alice = PacketCipher(passphrase, sender_id="armani")
+    bob = PacketCipher(passphrase, sender_id="jan")
+    pcm = b"\x01\x00" * SAMPLES_PER_FRAME
+
+    data = alice.encrypt_frame(7, pcm)
+    assert peek_sender_id(data) == "armani"
+    packet = bob.decrypt_packet(data)
+    assert packet.sequence == 7 and packet.pcm == pcm
+    assert packet.sender_id == "armani"
+
+    try:
+        PacketCipher("inne-haslo-12345", sender_id="jan").decrypt_packet(
+            alice.encrypt_frame(8, pcm))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Błędne hasło nie zostało odrzucone")
+
+    book = example_address_book()
+    assert book.require_friend("jan").id == "jan"
+    for denied in ("ewa", "spam", "nieznajomy", "armani"):
+        try:
+            book.require_friend(denied)
+        except PermissionError:
+            pass
+        else:
+            raise AssertionError(f"Połączenie z {denied} nie zostało "
+                                 "odrzucone")
+
+    # Swobodne zarządzanie połączeniem: default disabled, dzwonek w DND,
+    # akceptacja/odrzucenie i zakończenie przez każdą stronę.
+    manager = CallManager(peer_id="jan")
+    assert manager.availability is Availability.DISABLED
+    assert manager.state is CallState.IDLE and not manager.audio_allowed
+    assert manager.on_invite("call-1", now=100.0) == "ring"
+    assert manager.should_ring and not manager.audio_allowed
+    manager.toggle_dnd()
+    assert manager.should_ring  # dzwoneczek słychać także w DND
+    manager.accept()
+    assert manager.audio_allowed and not manager.should_ring
+    assert manager.end() == "call-1"
+    assert manager.state is CallState.IDLE
+
+    caller = CallManager(peer_id="jan")
+    call_id = caller.initiate(now=200.0)
+    assert caller.state is CallState.CALLING
+    assert caller.on_accept(call_id) and caller.audio_allowed
+    assert caller.on_remote_end(call_id)
+    assert caller.state is CallState.IDLE
+
+    control = bob.decrypt_packet(alice.encrypt_control(
+        1, {"type": "invite", "call_id": "abc",
+            "from": "armani", "to": "jan"}))
+    assert parse_control(control)["type"] == "invite"
+
+    # Swobodne dodawanie/usuwanie użytkowników i komunikat dzwonka.
+    book.add_user(UserProfile(
+        id="zofia", display_name="Zofia", relation=Relation.FRIEND,
+        address="192.168.1.30"))
+    assert book.can_connect("zofia")
+    assert "Zofia (zofia)" in incoming_call_announcement(book.get("zofia"))
+    book.set_relation("zofia", Relation.BLOCKED)
+    assert not book.can_connect("zofia")
+    assert book.remove_user("zofia").id == "zofia"
+    assert book.get("zofia") is None
+
+    # Krótkie komendy-aliasy.
+    assert resolve_command("polacz2user") == "c"
+    assert resolve_command("odbierz") == "a"
+    assert resolve_command("odrzuć") == "r"
+    assert resolve_command("rozlacz") == "e"
+    assert resolve_command("dnd") == "d"
+    assert resolve_command("nadaj") == ""
+    assert resolve_command("") == ""
+    assert resolve_command("koniec") == "q"
+    assert resolve_command("nieznana-komenda") is None
+    parsed = parse_thought_command("zadzwon do bakita",
+                                   example_address_book().users.values())
+    assert parsed == ParsedCommand("c", target_id="bakita")
+    assert parse_thought_command("powiedz cześć, tu Armani") == \
+        ParsedCommand("say", text="cześć, tu Armani")
+    # Tryb książki: ksiazka -> polacz/dodaj/usun/dodaj adres -> wyjdz.
+    assert parse_thought_command("ksiazka") == ParsedCommand("book")
+    assert parse_thought_command("wyjdz") == ParsedCommand("exit_book")
+    assert parse_thought_command("dodaj zofia Zofia znajomy") == \
+        ParsedCommand("add_user", target_id="zofia", text="Zofia",
+                      argument="friend")
+    assert parse_thought_command("add_user=zofia").command == "add_user"
+    assert parse_thought_command("usun zofia") == \
+        ParsedCommand("remove_user", target_id="zofia")
+    assert parse_thought_command(
+        "dodaj adres zofia 02:00:00:00:00:07") == ParsedCommand(
+            "add_network_id", target_id="zofia",
+            text="02:00:00:00:00:07")
+    mode = BookMode()
+    assert mode.blocked_hint("c") is not None
+    mode.enter()
+    assert mode.blocked_hint("c") is None
+    mode.exit()
+    assert mode.blocked_hint("add_user") is not None
+
+    # Unikalne adresy sieciowe i uprawnienia roota.
+    assert normalize_network_id("aa-bb-cc-dd-ee-ff") == "AA:BB:CC:DD:EE:FF"
+    assert normalize_network_id("192.168.1.50") == "192.168.1.50"
+    assert book.admin_id == "armani" and book.is_self_admin
+    assert book.set_network_id("jan", "02:00:00:00:00:99").network_id == \
+        "02:00:00:00:00:99"
+    book.set_network_id("jan", "02:00:00:00:00:03")
+
+    replay = ReplayWindow()
+    assert replay.accept(packet)
+    assert not replay.accept(packet), "Duplikat nie został odrzucony"
+
+    jitter = JitterBuffer(max_packets=5)
+    session = b"12345678"
+    assert [p.sequence for p in jitter.push(
+        VoicePacket(session, 10, 0, pcm))] == [10]
+    assert jitter.push(VoicePacket(session, 12, 0, pcm)) == []
+    assert [p.sequence for p in jitter.push(
+        VoicePacket(session, 11, 0, pcm))] == [11, 12]
+
+    print("Autotest OK: książka adresowa (tylko znajomy), zarządzanie "
+          "połączeniem (default disabled, dzwonek w DND, akceptacja), "
+          "szyfrowanie, duplikaty, jitter buffer.")
+
+
+def parse_peer(value: str) -> tuple[str, int]:
+    host, sep, port = value.rpartition(":")
+    if not sep or not host:
+        raise argparse.ArgumentTypeError(
+            "Adres podaj jako HOST:PORT, np. 192.168.1.20:5005")
+    try:
+        return host, int(port)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("Port musi być liczbą.") from exc
+
+
+def print_users(book: AddressBook) -> None:
+    permissions = ", ".join(book.self_user.permissions) or "brak"
+    print(f"Ja: {book.self_user.display_name} ({book.self_user.id}), "
+          f"adres sieciowy: {book.self_user.network_id or '-'}, "
+          f"uprawnienia: {permissions}")
+    print(f"Administrator (tylko jeden): {book.admin_id}")
+    print("Użytkownicy w książce adresowej:")
+    for user in book.users.values():
+        allowed = "TAK" if user.can_connect else "NIE"
+        address = f"{user.address}:{user.port}" if user.address else "-"
+        voice = f" głos: {user.voice_profile}" if user.voice_profile else ""
+        network = f" adres sieciowy: {user.network_id or '-'}"
+        print(f"  {user.id:<16} {user.display_name:<24} "
+              f"{user.relation.label_pl:<24} połączenie: {allowed:<3} "
+              f"{address}{voice}{network}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Dyskretny komunikator głosowy PTT (prototyp UDP). "
+                    "Połączenie tylko ze znajomym z książki adresowej.")
+    parser.add_argument("--address-book", default="address_book.json",
+                        help="plik książki adresowej "
+                             "(domyślnie address_book.json)")
+    parser.add_argument("--user",
+                        help="id znajomego z książki adresowej, np. jan")
+    parser.add_argument("--peer", type=parse_peer,
+                        help="opcjonalne nadpisanie adresu znajomego "
+                             "HOST:PORT (reguła znajomego nadal obowiązuje)")
+    parser.add_argument("--port", type=int, default=5005,
+                        help="lokalny port UDP (domyślnie 5005)")
+    parser.add_argument("--passphrase",
+                        help="hasło ogólne; lepiej passphrase_env w książce "
+                             "adresowej albo zmienna COMMUNICATOR_PASSPHRASE")
+    parser.add_argument("--input-device", help="numer lub nazwa mikrofonu")
+    parser.add_argument("--output-device", help="numer lub nazwa słuchawki")
+    parser.add_argument("--vad-threshold", type=float, default=0.0,
+                        help="próg VAD, np. 600; 0 wyłącza VAD")
+    parser.add_argument("--always-on", action="store_true",
+                        help="nadawanie PTT włączone od razu po akceptacji "
+                             "połączenia")
+    parser.add_argument("--dnd", action="store_true",
+                        help="start w trybie 'nie przeszkadzać': przy "
+                             "połączeniu od znajomego słychać tylko "
+                             "dzwoneczek, do akceptacji/odrzucenia")
+    parser.add_argument("--call", action="store_true",
+                        help="od razu inicjuj połączenie ze znajomym")
+    parser.add_argument("--list-users", action="store_true",
+                        help="pokaż użytkowników z książki adresowej")
+    parser.add_argument("--add-user", metavar="ID",
+                        help="dodaj użytkownika do książki adresowej")
+    parser.add_argument("--remove-user", metavar="ID",
+                        help="usuń użytkownika z książki adresowej")
+    parser.add_argument("--set-relation", nargs=2,
+                        metavar=("ID", "RELACJA"),
+                        help="zmień relację: friend/acquaintance/blocked")
+    parser.add_argument("--replace", action="store_true",
+                        help="przy --add-user nadpisz istniejącą definicję")
+    parser.add_argument("--display-name",
+                        help="nazwa wyświetlana dodawanego użytkownika")
+    parser.add_argument("--relation",
+                        choices=["friend", "acquaintance", "blocked"],
+                        default="acquaintance",
+                        help="relacja dodawanego użytkownika "
+                             "(domyślnie acquaintance = bez połączenia)")
+    parser.add_argument("--address",
+                        help="adres IP dodawanego użytkownika")
+    parser.add_argument("--user-port", type=int, default=5005,
+                        help="port UDP dodawanego użytkownika")
+    parser.add_argument("--disabled-user", action="store_true",
+                        help="dodaj użytkownika jako wyłączonego")
+    parser.add_argument("--passphrase-env",
+                        help="nazwa zmiennej środowiskowej z hasłem pary")
+    parser.add_argument("--self-id",
+                        help="id właściciela przy tworzeniu nowej książki")
+    parser.add_argument("--self-name",
+                        help="nazwa właściciela przy tworzeniu nowej książki")
+    parser.add_argument("--no-voice-announcement", action="store_true",
+                        help="nie wypowiadaj, kto dzwoni (tylko napis "
+                             "i dzwoneczek)")
+    parser.add_argument("--voice-profile",
+                        help="etykieta profilu głosu przy --add-user, "
+                             "np. adam.voice")
+    parser.add_argument("--enroll-voice", metavar="ID",
+                        help="utwórz niezmienny profil domyślny głosu "
+                             "użytkownika z jego próbki (za jego zgodą)")
+    parser.add_argument("--verify-voice", metavar="ID",
+                        help="porównaj próbkę głosu z profilem domyślnym")
+    parser.add_argument("--list-voice-profiles", action="store_true",
+                        help="pokaż zdefiniowane profile głosu")
+    parser.add_argument("--voice-sample",
+                        help="plik WAV PCM16 z próbką głosu użytkownika")
+    parser.add_argument("--record-voice-sample", action="store_true",
+                        help="nagraj próbkę głosu mikrofonem przy "
+                             "--enroll-voice")
+    parser.add_argument("--record-seconds", type=float, default=5.0,
+                        help="długość nagrania próbki głosu (domyślnie 5 s)")
+    parser.add_argument("--voice-profiles-dir", default="voice_profiles",
+                        help="katalog profili głosu "
+                             "(domyślnie voice_profiles)")
+    parser.add_argument("--replace-voice-profile", action="store_true",
+                        help="świadomie zastąp niezmienny profil domyślny "
+                             "nową próbką")
+    parser.add_argument("--voice-threshold", type=float,
+                        default=DEFAULT_VOICE_THRESHOLD,
+                        help="próg zgodności głosu przy --verify-voice")
+    parser.add_argument("--network-id",
+                        help="unikalny adres sieciowy dodawanego "
+                             "użytkownika: MAC chipa albo stały IP")
+    parser.add_argument("--set-network-id", nargs=2,
+                        metavar=("ID", "ADRES"),
+                        help="ustaw/zmień adres sieciowy użytkownika "
+                             "we własnej książce adresowej")
+    parser.add_argument("--set-admin", metavar="ID",
+                        help="przekaż administrację użytkownikowi "
+                             "(tylko obecny, jedyny administrator)")
+    parser.add_argument("--self-network-id",
+                        help="adres sieciowy właściciela przy tworzeniu "
+                             "nowej książki")
+    parser.add_argument("--self-permissions",
+                        help="uprawnienia właściciela przy tworzeniu "
+                             "książki, np. "
+                             "ROOT_PERMISSION,WRITE_EXTERNAL_STORAGE")
+    parser.add_argument("--list-devices", action="store_true",
+                        help="pokaż urządzenia audio i zakończ")
+    parser.add_argument("--self-test", action="store_true",
+                        help="przetestuj protokół bez mikrofonu i sieci")
+    args = parser.parse_args(argv)
+
+    if args.self_test:
+        self_test()
+        return 0
+
+    if args.list_devices:
+        try:
+            import sounddevice as sd
+        except ImportError as exc:
+            raise SystemExit(
+                "Brakuje pakietu sounddevice: pip install -r requirements.txt"
+            ) from exc
+        print(sd.query_devices())
+        return 0
+
+    managing = bool(args.add_user or args.remove_user or args.set_relation
+                    or args.set_network_id or args.set_admin)
+    if sum(bool(x) for x in (args.add_user, args.remove_user,
+                             args.set_relation, args.set_network_id,
+                             args.set_admin)) > 1:
+        parser.error("wybierz tylko jedną operację: --add-user, "
+                     "--remove-user, --set-relation, --set-network-id "
+                     "albo --set-admin")
+
+    book_path = Path(args.address_book)
+    try:
+        if book_path.exists():
+            book = AddressBook.load(book_path)
+        elif managing and args.self_id:
+            # Swobodne utworzenie nowej książki adresowej.
+            book = AddressBook(
+                self_user=UserProfile(
+                    id=args.self_id.lower(),
+                    display_name=args.self_name or args.self_id,
+                    relation=Relation.SELF,
+                    network_id=args.self_network_id,
+                    permissions=tuple(
+                        p.strip().upper()
+                        for p in (args.self_permissions or "").split(",")
+                        if p.strip())),
+                users={})
+        else:
+            book = AddressBook.load(book_path)  # zgłosi brak pliku
+    except (FileNotFoundError, ValueError, json.JSONDecodeError) as exc:
+        raise SystemExit(str(exc)) from exc
+
+    if managing:
+        try:
+            if args.add_user:
+                user = book.add_user(UserProfile(
+                    id=args.add_user.lower(),
+                    display_name=args.display_name or args.add_user,
+                    relation=Relation(args.relation),
+                    address=args.address,
+                    port=args.user_port,
+                    enabled=not args.disabled_user,
+                    passphrase_env=args.passphrase_env,
+                    voice_profile=args.voice_profile,
+                    network_id=args.network_id,
+                ), replace=args.replace)
+                book.save(book_path)
+                print(f"Dodano użytkownika {user.display_name} ({user.id}), "
+                      f"relacja: {user.relation.label_pl}, "
+                      f"połączenie dozwolone: "
+                      f"{'TAK' if user.can_connect else 'NIE'}.")
+            elif args.remove_user:
+                user = book.remove_user(args.remove_user)
+                book.save(book_path)
+                print(f"Usunięto użytkownika {user.display_name} "
+                      f"({user.id}) z książki adresowej.")
+            elif args.set_network_id:
+                user_id, network_id = args.set_network_id
+                user = book.set_network_id(user_id, network_id)
+                book.save(book_path)
+                print(f"Adres sieciowy użytkownika {user.display_name} "
+                      f"({user.id}) ustawiony na {user.network_id} "
+                      f"w książce użytkownika {book.self_user.id}.")
+            elif args.set_admin:
+                user = book.set_admin(args.set_admin)
+                book.save(book_path)
+                print(f"Administratorem jest teraz {user.display_name} "
+                      f"({user.id}). Administrator jest tylko jeden "
+                      "i nie ma dużo większych praw niż reszta.")
+            else:
+                user_id, relation = args.set_relation
+                user = book.set_relation(user_id, Relation(relation.lower()))
+                book.save(book_path)
+                print(f"Użytkownik {user.display_name} ({user.id}): "
+                      f"relacja {user.relation.label_pl}, połączenie "
+                      f"dozwolone: {'TAK' if user.can_connect else 'NIE'}.")
+        except (ValueError, PermissionError) as exc:
+            raise SystemExit(str(exc)) from exc
+        print_users(book)
+        return 0
+
+    if args.list_voice_profiles:
+        profiles = list_voice_profiles(args.voice_profiles_dir)
+        if not profiles:
+            print("Brak profili głosu. Enrollment: --enroll-voice ID "
+                  "--record-voice-sample")
+        for profile in profiles:
+            print(f"{profile.definition()}  "
+                  f"[immutable={str(profile.immutable).lower()}, "
+                  f"próbka {profile.duration_seconds:.1f} s, "
+                  f"{profile.created_at}]")
+        return 0
+
+    if args.enroll_voice or args.verify_voice:
+        user_id = (args.enroll_voice or args.verify_voice).lower()
+        user = book.self_user if user_id == book.self_user.id \
+            else book.get(user_id)
+        if user is None:
+            raise SystemExit(
+                f"Użytkownik '{user_id}' nie istnieje w książce adresowej. "
+                "Najpierw dodaj go: --add-user " + user_id)
+        sample_path = args.voice_sample
+        try:
+            if args.enroll_voice and args.record_voice_sample:
+                sample_path = sample_path or str(
+                    Path("voice_samples") / f"{user_id}.wav")
+                record_voice_sample(sample_path,
+                                    seconds=args.record_seconds,
+                                    device=(int(args.input_device)
+                                            if args.input_device
+                                            and args.input_device.isdigit()
+                                            else args.input_device))
+            if not sample_path:
+                raise SystemExit(
+                    "Podaj --voice-sample PROBKA.wav albo "
+                    "--record-voice-sample, aby nagrać próbkę mikrofonem.")
+            if args.enroll_voice:
+                profile = enroll_voice_profile(
+                    args.voice_profiles_dir, user_id=user.id,
+                    display_name=user.display_name,
+                    sample_path=sample_path,
+                    replace=args.replace_voice_profile)
+                # Oznacz profil w książce adresowej jako domyślny.
+                updated = dataclass_replace(user,
+                                            voice_profile=profile.label)
+                if user.id == book.self_user.id:
+                    book = AddressBook(self_user=updated, users=book.users)
+                else:
+                    book.users[user.id] = updated
+                book.save(book_path)
+                print(profile.definition())
+                print(f"Profil {profile.label} zapisany jako niezmienny "
+                      f"(immutable default) w {args.voice_profiles_dir}/.")
+                return 0
+            profile = load_voice_profile(args.voice_profiles_dir, user_id)
+            score, accepted = verify_voice_sample(
+                profile, sample_path, threshold=args.voice_threshold)
+            print(f"{profile.definition()}")
+            print(f"Zgodność próbki z profilem domyślnym: {score:.3f} "
+                  f"(próg {args.voice_threshold:.2f}) -> "
+                  f"{'ZGODNY' if accepted else 'NIEZGODNY'}")
+            return 0 if accepted else 2
+        except (ValueError, FileNotFoundError) as exc:
+            raise SystemExit(str(exc)) from exc
+
+    if args.list_users:
+        print_users(book)
+        return 0
+
+    if not args.user:
+        parser.error("podaj --user ID_ZNAJOMEGO z książki adresowej "
+                     "(albo użyj --list-users / --self-test)")
+
+    try:
+        peer_user = book.require_friend(args.user)
+    except PermissionError as exc:
+        raise SystemExit(str(exc)) from exc
+
+    passphrase = (args.passphrase
+                  or os.environ.get("COMMUNICATOR_PASSPHRASE"))
+    if not peer_user.passphrase_env and not passphrase:
+        passphrase = getpass.getpass(
+            f"Hasło wspólne z użytkownikiem {peer_user.id}: ")
+
+    def device(value: str | None):
+        if value is None:
+            return None
+        return int(value) if value.isdigit() else value
+
+    try:
+        communicator = Communicator(
+            address_book=book,
+            peer_user_id=peer_user.id,
+            peer=args.peer,
+            listen_port=args.port,
+            passphrase=passphrase,
+            config=ChannelConfig(vad_threshold=args.vad_threshold),
+            input_device=device(args.input_device),
+            output_device=device(args.output_device),
+            dnd=args.dnd,
+            voice_announcement=not args.no_voice_announcement,
+            address_book_path=book_path,
+        )
+    except (PermissionError, ValueError) as exc:
+        raise SystemExit(str(exc)) from exc
+    communicator.run(always_on=args.always_on, auto_call=args.call)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

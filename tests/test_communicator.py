@@ -1,0 +1,575 @@
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from communicator import (  # noqa: E402
+    PCM_FRAME_BYTES,
+    ROOT_PERMISSION,
+    WRITE_EXTERNAL_STORAGE,
+    AddressBook,
+    Availability,
+    BookMode,
+    CallManager,
+    CallState,
+    Communicator,
+    JitterBuffer,
+    PacketCipher,
+    Relation,
+    ReplayWindow,
+    UserProfile,
+    VoicePacket,
+    example_address_book,
+    incoming_call_announcement,
+    main,
+    ParsedCommand,
+    make_bell_pcm,
+    normalize_network_id,
+    parse_control,
+    parse_thought_command,
+    peek_sender_id,
+    resolve_command,
+    rms_level,
+)
+
+PASSPHRASE = "haslo-testowe-123"
+PCM = b"\x10\x00" * (PCM_FRAME_BYTES // 2)
+
+
+class AddressBookTests(unittest.TestCase):
+    def setUp(self):
+        self.book = example_address_book()
+
+    def test_friend_can_connect(self):
+        self.assertTrue(self.book.can_connect("jan"))
+        self.assertEqual(self.book.require_friend("jan").display_name, "Jan")
+
+    def test_acquaintance_cannot_connect(self):
+        self.assertFalse(self.book.can_connect("ewa"))
+        with self.assertRaises(PermissionError):
+            self.book.require_friend("ewa")
+
+    def test_blocked_cannot_connect(self):
+        self.assertFalse(self.book.can_connect("spam"))
+        with self.assertRaises(PermissionError):
+            self.book.require_friend("spam")
+
+    def test_unknown_user_cannot_connect(self):
+        self.assertFalse(self.book.can_connect("nieznajomy"))
+        with self.assertRaises(PermissionError):
+            self.book.require_friend("nieznajomy")
+
+    def test_self_cannot_connect_to_self(self):
+        with self.assertRaises(PermissionError):
+            self.book.require_friend("armani")
+
+    def test_disabled_friend_cannot_connect(self):
+        book = AddressBook.from_dict({
+            "self": {"id": "armani", "display_name": "Armani"},
+            "users": [{
+                "id": "jan", "display_name": "Jan", "relation": "friend",
+                "address": "192.168.1.20", "enabled": False,
+            }],
+        })
+        self.assertFalse(book.can_connect("jan"))
+        with self.assertRaises(PermissionError):
+            book.require_friend("jan")
+
+    def test_duplicate_ids_are_rejected(self):
+        with self.assertRaises(ValueError):
+            AddressBook.from_dict({
+                "self": {"id": "armani"},
+                "users": [
+                    {"id": "jan", "relation": "friend"},
+                    {"id": "jan", "relation": "friend"},
+                ],
+            })
+
+
+class AddressBookManagementTests(unittest.TestCase):
+    def test_add_and_remove_user_freely(self):
+        book = example_address_book()
+        book.add_user(UserProfile(
+            id="zofia", display_name="Zofia", relation=Relation.FRIEND,
+            address="192.168.1.30"))
+        self.assertTrue(book.can_connect("zofia"))
+        removed = book.remove_user("zofia")
+        self.assertEqual(removed.display_name, "Zofia")
+        self.assertIsNone(book.get("zofia"))
+        self.assertFalse(book.can_connect("zofia"))
+
+    def test_add_duplicate_needs_replace(self):
+        book = example_address_book()
+        with self.assertRaises(ValueError):
+            book.add_user(UserProfile(
+                id="jan", display_name="Jan 2", relation=Relation.BLOCKED))
+        book.add_user(UserProfile(
+            id="jan", display_name="Jan 2", relation=Relation.BLOCKED),
+            replace=True)
+        self.assertFalse(book.can_connect("jan"))
+
+    def test_cannot_remove_self_or_unknown(self):
+        book = example_address_book()
+        with self.assertRaises(ValueError):
+            book.remove_user("armani")
+        with self.assertRaises(ValueError):
+            book.remove_user("nieznajomy")
+
+    def test_set_relation_promotes_and_demotes(self):
+        book = example_address_book()
+        self.assertFalse(book.can_connect("ewa"))
+        book.set_relation("ewa", Relation.FRIEND)
+        self.assertTrue(book.can_connect("ewa"))
+        book.set_relation("ewa", Relation.BLOCKED)
+        self.assertFalse(book.can_connect("ewa"))
+
+    def test_save_and_load_roundtrip(self):
+        book = example_address_book()
+        book.add_user(UserProfile(
+            id="zofia", display_name="Zofia Żak", relation=Relation.FRIEND,
+            address="192.168.1.30", passphrase_env="HASLO_ZOFIA"))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "address_book.json"
+            book.save(path)
+            loaded = AddressBook.load(path)
+        self.assertEqual(loaded.self_user.id, "armani")
+        self.assertTrue(loaded.can_connect("zofia"))
+        self.assertEqual(loaded.get("zofia").display_name, "Zofia Żak")
+        self.assertEqual(loaded.get("zofia").passphrase_env, "HASLO_ZOFIA")
+
+    def test_cli_add_set_relation_and_remove(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "address_book.json")
+            example_address_book().save(path)
+            self.assertEqual(main([
+                "--address-book", path, "--add-user", "zofia",
+                "--display-name", "Zofia", "--relation", "friend",
+                "--address", "192.168.1.30"]), 0)
+            self.assertTrue(AddressBook.load(path).can_connect("zofia"))
+            self.assertEqual(main([
+                "--address-book", path,
+                "--set-relation", "zofia", "blocked"]), 0)
+            self.assertFalse(AddressBook.load(path).can_connect("zofia"))
+            self.assertEqual(main([
+                "--address-book", path, "--remove-user", "zofia"]), 0)
+            self.assertIsNone(AddressBook.load(path).get("zofia"))
+
+    def test_cli_creates_new_book_with_self(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "nowa.json")
+            self.assertEqual(main([
+                "--address-book", path, "--self-id", "armani",
+                "--self-name", "Armani", "--add-user", "jan",
+                "--relation", "friend", "--address", "192.168.1.20"]), 0)
+            book = AddressBook.load(path)
+            self.assertEqual(book.self_user.display_name, "Armani")
+            self.assertTrue(book.can_connect("jan"))
+
+    def test_announcement_says_who_is_calling(self):
+        user = example_address_book().get("jan")
+        text = incoming_call_announcement(user)
+        self.assertIn("Jan", text)
+        self.assertIn("jan", text)
+        self.assertIn("odbierz", text)
+
+
+class CommandAliasTests(unittest.TestCase):
+    def test_mental_command_aliases(self):
+        self.assertEqual(resolve_command("polacz2user"), "c")
+        self.assertEqual(resolve_command("odbierz"), "a")
+        self.assertEqual(resolve_command("odrzuć"), "r")
+        self.assertEqual(resolve_command("rozlacz"), "e")
+        self.assertEqual(resolve_command("dnd"), "d")
+        self.assertEqual(resolve_command("nadaj"), "")
+        self.assertEqual(resolve_command("koniec"), "q")
+
+    def test_aliases_ignore_case_diacritics_and_spaces(self):
+        self.assertEqual(resolve_command("  POLACZ2USER "), "c")
+        self.assertEqual(resolve_command("połącz 2 user"), "c")
+        self.assertEqual(resolve_command("Odbierz!"), "a")
+        self.assertEqual(resolve_command("ODRZUĆ"), "r")
+        self.assertEqual(resolve_command("rozłącz"), "e")
+        self.assertEqual(resolve_command("nie przeszkadzać"), "d")
+
+    def test_letters_and_enter_still_work(self):
+        for letter in "care dq".replace(" ", ""):
+            self.assertEqual(resolve_command(letter), letter)
+        self.assertEqual(resolve_command(""), "")
+        self.assertEqual(resolve_command("   "), "")
+
+    def test_unknown_command_is_none(self):
+        self.assertIsNone(resolve_command("halo"))
+        self.assertIsNone(resolve_command("polacz2admin"))
+
+    def test_call_command_with_target(self):
+        users = example_address_book().users.values()
+        self.assertEqual(
+            parse_thought_command("zadzwon do bakita", users),
+            ParsedCommand("c", target_id="bakita"))
+        self.assertEqual(
+            parse_thought_command("zadzwoń do Bakity", users),
+            ParsedCommand("c", target_id="bakita"))
+        self.assertEqual(
+            parse_thought_command("polacz2user jan", users),
+            ParsedCommand("c", target_id="jan"))
+
+    def test_call_to_stranger_keeps_target_for_refusal(self):
+        users = example_address_book().users.values()
+        parsed = parse_thought_command("zadzwon do nieznajomego", users)
+        self.assertEqual(parsed.command, "c")
+        self.assertIsNotNone(parsed.target_id)
+        self.assertFalse(
+            example_address_book().can_connect(parsed.target_id))
+
+    def test_book_mode_commands(self):
+        self.assertEqual(parse_thought_command("ksiazka"),
+                         ParsedCommand("book"))
+        self.assertEqual(parse_thought_command("książka"),
+                         ParsedCommand("book"))
+        self.assertEqual(parse_thought_command("wyjdz"),
+                         ParsedCommand("exit_book"))
+        self.assertEqual(
+            parse_thought_command("dodaj zofia Zofia Nowak znajomy"),
+            ParsedCommand("add_user", target_id="zofia",
+                          text="Zofia Nowak", argument="friend"))
+        self.assertEqual(parse_thought_command("add_user=zofia").command,
+                         "add_user")
+        self.assertEqual(parse_thought_command("usuń zofia"),
+                         ParsedCommand("remove_user", target_id="zofia"))
+        self.assertEqual(parse_thought_command("remove_user=zofia").command,
+                         "remove_user")
+        self.assertEqual(
+            parse_thought_command("dodaj adres zofia 02:00:00:00:00:07"),
+            ParsedCommand("add_network_id", target_id="zofia",
+                          text="02:00:00:00:00:07"))
+        self.assertEqual(
+            parse_thought_command(
+                "add_USER_network_id=zofia=02:00:00:00:00:07").command,
+            "add_network_id")
+
+    def test_book_commands_require_entering_book(self):
+        mode = BookMode()
+        for command in ("c", "add_user", "remove_user", "add_network_id"):
+            self.assertIsNotNone(mode.blocked_hint(command))
+        # Komendy rozmowy działają zawsze.
+        for command in ("a", "r", "e", "d", "say", "q"):
+            self.assertIsNone(mode.blocked_hint(command))
+        mode.enter()
+        for command in ("c", "add_user", "remove_user", "add_network_id"):
+            self.assertIsNone(mode.blocked_hint(command))
+        mode.exit()
+        self.assertIsNotNone(mode.blocked_hint("c"))
+
+    def test_say_command_keeps_text(self):
+        self.assertEqual(
+            parse_thought_command("powiedz cześć, tu Armani"),
+            ParsedCommand("say", text="cześć, tu Armani"))
+
+
+class NetworkIdTests(unittest.TestCase):
+    def test_mac_and_ip_normalization(self):
+        self.assertEqual(normalize_network_id("aa-bb-cc-dd-ee-ff"),
+                         "AA:BB:CC:DD:EE:FF")
+        self.assertEqual(normalize_network_id("192.168.1.50"),
+                         "192.168.1.50")
+        self.assertEqual(normalize_network_id("2001:0db8::1"), "2001:db8::1")
+        with self.assertRaises(ValueError):
+            normalize_network_id("nie-adres")
+
+    def test_root_can_modify_network_id(self):
+        book = example_address_book()
+        self.assertTrue(book.self_user.has_permission(ROOT_PERMISSION))
+        self.assertTrue(
+            book.self_user.has_permission(WRITE_EXTERNAL_STORAGE))
+        updated = book.set_network_id("bakita", "02:00:00:00:00:42")
+        self.assertEqual(updated.network_id, "02:00:00:00:00:42")
+
+    def test_everyone_adds_addresses_freely_in_own_system(self):
+        # Jan nie jest administratorem, a mimo to swobodnie zarządza
+        # adresami we własnej książce.
+        book = AddressBook.from_dict({
+            "self": {"id": "jan", "display_name": "Jan",
+                     "network_id": "02:00:00:00:00:03"},
+            "admin_id": "bakita",
+            "users": [{"id": "bakita", "relation": "friend",
+                       "address": "192.168.1.24",
+                       "network_id": "02:00:00:00:00:02",
+                       "permissions": [ROOT_PERMISSION,
+                                       WRITE_EXTERNAL_STORAGE]}],
+        })
+        self.assertFalse(book.is_self_admin)
+        updated = book.set_network_id("bakita", "02:00:00:00:00:42")
+        self.assertEqual(updated.network_id, "02:00:00:00:00:42")
+        added = book.add_user(UserProfile(
+            id="zofia", display_name="Zofia", relation=Relation.FRIEND,
+            network_id="02:00:00:00:00:43"))
+        self.assertEqual(added.network_id, "02:00:00:00:00:43")
+
+    def test_only_one_administrator(self):
+        with self.assertRaises(ValueError):
+            AddressBook.from_dict({
+                "self": {"id": "armani", "network_id": "02:00:00:00:00:01",
+                         "permissions": [ROOT_PERMISSION,
+                                         WRITE_EXTERNAL_STORAGE]},
+                "admin_id": "armani",
+                "users": [{"id": "bakita", "relation": "friend",
+                           "network_id": "02:00:00:00:00:02",
+                           "permissions": [ROOT_PERMISSION,
+                                           WRITE_EXTERNAL_STORAGE]}],
+            })
+
+    def test_admin_transfer_only_by_current_admin(self):
+        book = example_address_book()
+        updated = book.set_admin("bakita")
+        self.assertEqual(book.admin_id, "bakita")
+        self.assertTrue(updated.has_admin_permissions)
+        self.assertFalse(book.self_user.has_admin_permissions)
+        # Armani nie jest już administratorem: nie może przekazać dalej.
+        with self.assertRaises(PermissionError):
+            book.set_admin("jan")
+
+    def test_remote_settings_commands_are_rejected(self):
+        # Obcy nie ingeruje w cudzą książkę/system: protokół przyjmuje
+        # tylko komunikaty połączenia i wiadomości.
+        for forbidden in ("set_network_id", "set_admin", "add_user",
+                          "remove_user", "set_relation"):
+            payload = (f'{{"type": "{forbidden}", "call_id": "x",'
+                       ' "from": "bakita", "to": "armani"}').encode()
+            packet = VoicePacket(b"12345678", 1, 0, payload, kind=1)
+            with self.assertRaises(ValueError):
+                parse_control(packet)
+
+    def test_network_id_must_be_unique(self):
+        book = example_address_book()
+        with self.assertRaises(ValueError):
+            book.set_network_id("bakita", "02:00:00:00:00:03")  # adres Jana
+        self.assertEqual(book.get("bakita").network_id,
+                         "02:00:00:00:00:02")
+
+    def test_packet_carries_network_id_and_mismatch_is_rejected(self):
+        communicator = Communicator(
+            address_book=example_address_book(),
+            peer_user_id="bakita",
+            listen_port=0,
+            passphrase=PASSPHRASE,
+        )
+        try:
+            self.assertIsNotNone(communicator.authorized_cipher(
+                "bakita", "02:00:00:00:00:02"))
+            self.assertIsNone(communicator.authorized_cipher(
+                "bakita", "02:00:00:00:00:99"))
+        finally:
+            communicator.sock.close()
+
+
+class PacketCipherTests(unittest.TestCase):
+    def test_roundtrip_carries_sender_id(self):
+        alice = PacketCipher(PASSPHRASE, sender_id="armani")
+        bob = PacketCipher(PASSPHRASE, sender_id="jan")
+        data = alice.encrypt_frame(3, PCM)
+        self.assertEqual(peek_sender_id(data), "armani")
+        packet = bob.decrypt_packet(data)
+        self.assertEqual(packet.sequence, 3)
+        self.assertEqual(packet.pcm, PCM)
+        self.assertEqual(packet.sender_id, "armani")
+        self.assertEqual(packet.session_id, alice.session_id)
+
+    def test_wrong_passphrase_is_rejected(self):
+        alice = PacketCipher(PASSPHRASE, sender_id="armani")
+        eve = PacketCipher("inne-haslo-12345", sender_id="ewa")
+        with self.assertRaises(ValueError):
+            eve.decrypt_packet(alice.encrypt_frame(0, PCM))
+
+    def test_tampered_packet_is_rejected(self):
+        alice = PacketCipher(PASSPHRASE, sender_id="armani")
+        bob = PacketCipher(PASSPHRASE, sender_id="jan")
+        data = bytearray(alice.encrypt_frame(0, PCM))
+        data[-1] ^= 0xFF
+        with self.assertRaises(ValueError):
+            bob.decrypt_packet(bytes(data))
+
+    def test_tampered_sender_id_is_rejected(self):
+        # Zmiana nadawcy w nagłówku psuje uwierzytelnienie AES-GCM (AAD).
+        alice = PacketCipher(PASSPHRASE, sender_id="armani")
+        bob = PacketCipher(PASSPHRASE, sender_id="jan")
+        data = bytearray(alice.encrypt_frame(0, PCM))
+        data[6] = ord("j")  # pierwszy bajt pola nadawcy
+        with self.assertRaises(ValueError):
+            bob.decrypt_packet(bytes(data))
+
+
+class CommunicatorAuthorizationTests(unittest.TestCase):
+    def test_only_selected_friend_is_authorized(self):
+        communicator = Communicator(
+            address_book=example_address_book(),
+            peer_user_id="jan",
+            listen_port=0,
+            passphrase=PASSPHRASE,
+        )
+        try:
+            self.assertIsNotNone(communicator.authorized_cipher("jan"))
+            self.assertIsNone(communicator.authorized_cipher("ewa"))
+            self.assertIsNone(communicator.authorized_cipher("spam"))
+            self.assertIsNone(communicator.authorized_cipher("nieznajomy"))
+            self.assertIsNone(communicator.authorized_cipher("armani"))
+        finally:
+            communicator.sock.close()
+
+    def test_switch_peer_only_to_friend(self):
+        communicator = Communicator(
+            address_book=example_address_book(),
+            peer_user_id="jan",
+            listen_port=0,
+            passphrase=PASSPHRASE,
+        )
+        try:
+            communicator.switch_peer("bakita")
+            self.assertEqual(communicator.peer_user.id, "bakita")
+            self.assertEqual(communicator.call.peer_id, "bakita")
+            with self.assertRaises(PermissionError):
+                communicator.switch_peer("ewa")
+            with self.assertRaises(PermissionError):
+                communicator.switch_peer("nieznajomy")
+        finally:
+            communicator.sock.close()
+
+    def test_session_with_non_friend_is_refused(self):
+        for user_id in ("ewa", "spam", "nieznajomy"):
+            with self.assertRaises(PermissionError):
+                Communicator(
+                    address_book=example_address_book(),
+                    peer_user_id=user_id,
+                    listen_port=0,
+                    passphrase=PASSPHRASE,
+                )
+
+
+class CallManagerTests(unittest.TestCase):
+    def test_default_is_disabled_without_audio(self):
+        manager = CallManager(peer_id="jan")
+        self.assertIs(manager.availability, Availability.DISABLED)
+        self.assertIs(manager.state, CallState.IDLE)
+        self.assertFalse(manager.audio_allowed)
+        self.assertFalse(manager.should_ring)
+
+    def test_incoming_call_rings_and_can_be_accepted(self):
+        manager = CallManager(peer_id="jan")
+        self.assertEqual(manager.on_invite("c1", now=100.0), "ring")
+        self.assertTrue(manager.should_ring)
+        self.assertFalse(manager.audio_allowed)
+        manager.accept()
+        self.assertTrue(manager.audio_allowed)
+        self.assertFalse(manager.should_ring)
+
+    def test_bell_rings_in_dnd_mode(self):
+        manager = CallManager(peer_id="jan",
+                              availability=Availability.DND)
+        self.assertEqual(manager.on_invite("c1", now=100.0), "ring")
+        self.assertTrue(manager.should_ring)
+        self.assertLess(manager.availability.bell_volume,
+                        Availability.DISABLED.bell_volume)
+        self.assertGreater(manager.availability.bell_interval_seconds,
+                           Availability.DISABLED.bell_interval_seconds)
+
+    def test_incoming_call_can_be_rejected(self):
+        manager = CallManager(peer_id="jan")
+        manager.on_invite("c1", now=100.0)
+        self.assertEqual(manager.reject(), "c1")
+        self.assertIs(manager.state, CallState.IDLE)
+        self.assertFalse(manager.should_ring)
+
+    def test_any_user_can_initiate_and_end(self):
+        caller = CallManager(peer_id="jan")
+        call_id = caller.initiate(now=100.0)
+        self.assertIs(caller.state, CallState.CALLING)
+        self.assertTrue(caller.on_accept(call_id))
+        self.assertTrue(caller.audio_allowed)
+        self.assertEqual(caller.end(), call_id)
+        self.assertIs(caller.state, CallState.IDLE)
+
+    def test_remote_side_can_end_or_reject(self):
+        caller = CallManager(peer_id="jan")
+        call_id = caller.initiate(now=100.0)
+        self.assertTrue(caller.on_remote_end(call_id))
+        self.assertIs(caller.state, CallState.IDLE)
+
+    def test_end_works_while_ringing_and_calling(self):
+        ringing = CallManager(peer_id="jan")
+        ringing.on_invite("c1", now=100.0)
+        self.assertEqual(ringing.end(), "c1")
+        calling = CallManager(peer_id="jan")
+        call_id = calling.initiate(now=100.0)
+        self.assertEqual(calling.end(), call_id)
+
+    def test_ringing_times_out_back_to_disabled(self):
+        manager = CallManager(peer_id="jan", ring_timeout_seconds=30.0)
+        manager.on_invite("c1", now=100.0)
+        self.assertIsNone(manager.tick(now=129.0))
+        self.assertEqual(manager.tick(now=131.0), "timeout")
+        self.assertIs(manager.state, CallState.IDLE)
+        self.assertFalse(manager.should_ring)
+
+    def test_second_invite_while_connected_is_busy(self):
+        manager = CallManager(peer_id="jan")
+        manager.on_invite("c1", now=100.0)
+        manager.accept()
+        self.assertEqual(manager.on_invite("c2", now=110.0), "busy")
+        self.assertEqual(manager.on_invite("c1", now=110.0), "accept_again")
+
+    def test_control_packet_roundtrip(self):
+        alice = PacketCipher(PASSPHRASE, sender_id="armani")
+        bob = PacketCipher(PASSPHRASE, sender_id="jan")
+        data = alice.encrypt_control(0, {
+            "type": "invite", "call_id": "abc",
+            "from": "armani", "to": "jan",
+        })
+        packet = bob.decrypt_packet(data)
+        self.assertEqual(parse_control(packet)["type"], "invite")
+        self.assertEqual(packet.sender_id, "armani")
+
+    def test_bell_pcm_is_audible(self):
+        self.assertGreater(rms_level(make_bell_pcm(volume=0.25)), 0.0)
+
+
+class BufferTests(unittest.TestCase):
+    def test_replay_window_rejects_duplicates(self):
+        replay = ReplayWindow()
+        packet = VoicePacket(b"12345678", 5, 0, PCM, sender_id="jan")
+        self.assertTrue(replay.accept(packet))
+        self.assertFalse(replay.accept(packet))
+
+    def test_jitter_buffer_reorders_packets(self):
+        jitter = JitterBuffer(max_packets=5)
+        session = b"12345678"
+        self.assertEqual(
+            [p.sequence for p in jitter.push(VoicePacket(session, 0, 0, PCM))],
+            [0],
+        )
+        self.assertEqual(jitter.push(VoicePacket(session, 2, 0, PCM)), [])
+        self.assertEqual(
+            [p.sequence for p in jitter.push(VoicePacket(session, 1, 0, PCM))],
+            [1, 2],
+        )
+
+    def test_jitter_buffer_skips_long_gap(self):
+        jitter = JitterBuffer(max_packets=2)
+        session = b"12345678"
+        jitter.push(VoicePacket(session, 0, 0, PCM))
+        jitter.push(VoicePacket(session, 5, 0, PCM))
+        jitter.push(VoicePacket(session, 6, 0, PCM))
+        ready = jitter.push(VoicePacket(session, 7, 0, PCM))
+        self.assertEqual([p.sequence for p in ready], [5, 6, 7])
+
+
+class AudioHelperTests(unittest.TestCase):
+    def test_rms_of_silence_is_zero(self):
+        self.assertEqual(rms_level(b"\x00\x00" * 320), 0.0)
+
+    def test_rms_of_signal_is_positive(self):
+        self.assertGreater(rms_level(PCM), 0.0)
+
+
+if __name__ == "__main__":
+    unittest.main()
