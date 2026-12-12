@@ -27,6 +27,10 @@ from communicator import (  # noqa: E402
     auto_login,
     example_address_book,
     generate_auth_token,
+    generate_masked_mac,
+    import_contacts,
+    is_masked_mac,
+    parse_contacts_file,
     save_session,
     verify_auth_token,
     incoming_call_announcement,
@@ -625,3 +629,41 @@ class AuthTokenTests(unittest.TestCase):
         second, token2 = generate_auth_token(first)
         self.assertFalse(verify_auth_token(second, token1))
         self.assertTrue(verify_auth_token(second, token2))
+
+
+class ImportContactsTests(unittest.TestCase):
+    def test_import_vcard_with_source(self):
+        import tempfile
+        book = example_address_book()
+        with tempfile.TemporaryDirectory() as tmp:
+            vcf = Path(tmp) / "kontakty.vcf"
+            vcf.write_text("BEGIN:VCARD\nFN:Zofia Testowa\n"
+                           "TEL:+48111222333\nEND:VCARD\n",
+                           encoding="utf-8")
+            contacts = parse_contacts_file(vcf)
+            added, skipped = import_contacts(book, contacts, "whatsapp")
+        self.assertEqual((added, skipped), (1, 0))
+        user = book.get("zofia-testowa")
+        self.assertEqual(user.source, "whatsapp")
+        self.assertEqual(user.relation, Relation.ACQUAINTANCE)
+        self.assertFalse(book.can_connect("zofia-testowa"))
+        # duplikat jest pomijany
+        added, skipped = import_contacts(book, contacts, "signal")
+        self.assertEqual((added, skipped), (0, 1))
+
+    def test_import_rejects_unknown_source(self):
+        with self.assertRaises(ValueError):
+            import_contacts(example_address_book(), [], "myspace")
+
+
+class StealthMaskingTests(unittest.TestCase):
+    def test_masked_mac_is_locally_administered_unicast(self):
+        for _ in range(50):
+            mac = generate_masked_mac()
+            self.assertTrue(is_masked_mac(mac))
+            self.assertEqual(normalize_network_id(mac), mac)
+        self.assertFalse(is_masked_mac("00:1A:2B:3C:4D:5E"))  # fabryczny
+        self.assertFalse(is_masked_mac("192.168.1.10"))
+
+    def test_masked_mac_changes_each_time(self):
+        self.assertNotEqual(generate_masked_mac(), generate_masked_mac())

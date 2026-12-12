@@ -74,6 +74,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
+from opus_codec import OpusCodec
 from voice_clone import (
     DEFAULT_SAMPLE_SECONDS,
     FishAudioVoice,
@@ -153,6 +154,7 @@ class ChannelConfig:
     frame_ms: int = FRAME_MS
     jitter_packets: int = 5       # ok. 100 ms tolerancji na zmianę kolejności
     vad_threshold: float = 600.0  # domyślny próg VAD; 0 = wyłączony
+    codec: str = "opus"           # "opus" (~24 kbit/s) albo "pcm"
 
 
 @dataclass(frozen=True)
@@ -422,6 +424,23 @@ def normalize_network_id(value: str) -> str:
             "(AA:BB:CC:DD:EE:FF) albo stały adres IP.") from None
 
 
+def generate_masked_mac() -> str:
+    """Losowy adres MAC w stylu macchanger: lokalnie administrowany,
+    unicast (drugi bit pierwszego bajtu = 1, pierwszy = 0). Prawdziwy
+    adres sprzętowy nigdy nie wychodzi w pakietach."""
+    octets = bytearray(secrets.token_bytes(6))
+    octets[0] = (octets[0] & 0xFE) | 0x02
+    return ":".join(f"{byte:02X}" for byte in octets)
+
+
+def is_masked_mac(value: str) -> bool:
+    """Czy adres wygląda na zamaskowany (lokalnie administrowany MAC)."""
+    if not _MAC_RE.match(value or ""):
+        return False
+    first = int(value.replace("-", ":").split(":")[0], 16)
+    return bool(first & 0x02) and not (first & 0x01)
+
+
 class Relation(str, Enum):
     """Relacja użytkownika w książce adresowej."""
 
@@ -477,6 +496,7 @@ class UserProfile:
     voice_profile: str | None = None  # np. "adam.voice" (profil domyślny)
     network_id: str | None = None     # MAC chipa albo stały adres IP
     phone: str | None = None          # numer telefonu z kontaktów
+    source: str | None = None         # skąd kontakt: phone/messenger/whatsapp/signal/telegram
     permissions: tuple[str, ...] = ()
     auth_token_hash: str | None = None  # SHA-256 tokenu logowania (nie sam token)
     token_lease: str | None = None      # "lifetime" = dzierżawa dożywotnia
@@ -559,6 +579,8 @@ class UserProfile:
             data["voice_profile"] = self.voice_profile
         if self.phone:
             data["phone"] = self.phone
+        if self.source:
+            data["source"] = self.source
         if self.network_id:
             data["network_id"] = self.network_id
         if self.permissions:
@@ -588,11 +610,93 @@ class UserProfile:
             passphrase_env=data.get("passphrase_env"),
             voice_profile=data.get("voice_profile"),
             phone=data.get("phone"),
+            source=data.get("source"),
             network_id=data.get("network_id"),
             permissions=tuple(data.get("permissions", ())),
             auth_token_hash=data.get("auth_token_hash"),
             token_lease=data.get("token_lease"),
         )
+
+
+# ---------------------------------------------------------------------------
+# Import kontaktów z komunikatorów (Messenger/WhatsApp/Signal/Telegram)
+# ---------------------------------------------------------------------------
+
+CONTACT_SOURCES = {"phone", "messenger", "whatsapp", "signal", "telegram"}
+
+
+def _slugify_contact_id(name: str) -> str:
+    text = unicodedata.normalize("NFKD", name.lower().replace("ł", "l"))
+    text = "".join(c for c in text if not unicodedata.combining(c))
+    text = re.sub(r"[^a-z0-9]+", "-", text).strip("-")
+    if not text or text[0].isdigit():
+        text = "kontakt-" + text
+    return text[:16].strip("-") or "kontakt"
+
+
+def parse_contacts_file(path: str | Path) -> list[tuple[str, str | None]]:
+    """Czyta kontakty z eksportu: vCard (.vcf), CSV (nazwa,numer) albo
+    JSON (lista obiektów z name/display_name i phone). Zwraca (nazwa, numer)."""
+    path = Path(path)
+    text = path.read_text(encoding="utf-8", errors="replace")
+    contacts: list[tuple[str, str | None]] = []
+    if path.suffix.lower() == ".vcf" or "BEGIN:VCARD" in text:
+        name = phone = None
+        for line in text.splitlines() + ["END:VCARD"]:
+            upper = line.upper()
+            if upper.startswith("FN:"):
+                name = line[3:].strip()
+            elif upper.startswith("TEL"):
+                phone = line.split(":", 1)[-1].strip()
+            elif upper.startswith("END:VCARD"):
+                if name:
+                    contacts.append((name, phone))
+                name = phone = None
+    elif path.suffix.lower() == ".json":
+        for item in json.loads(text):
+            if isinstance(item, dict):
+                name = item.get("display_name") or item.get("name")
+                phone = item.get("phone")
+                if isinstance(phone, list):
+                    phone = phone[0] if phone else None
+                if name:
+                    contacts.append((str(name), phone))
+    else:  # CSV / tekst: nazwa[,numer] w każdej linii
+        for line in text.splitlines():
+            parts = [part.strip() for part in re.split(r"[;,]", line)]
+            if parts and parts[0] and parts[0].lower() not in ("name", "nazwa"):
+                contacts.append((parts[0], parts[1] if len(parts) > 1 else None))
+    return contacts
+
+
+def import_contacts(book: "AddressBook",
+                    contacts: list[tuple[str, str | None]],
+                    source: str) -> tuple[int, int]:
+    """Dodaje kontakty jako znajomych z książki (relacja: kontakt, bez
+    prawa połączenia), oznaczając źródło. Duplikaty (nazwa+numer) pomija.
+    Zwraca (dodano, pominięto)."""
+    if source not in CONTACT_SOURCES:
+        raise ValueError(f"Nieznane źródło kontaktów: {source}. "
+                         f"Dozwolone: {sorted(CONTACT_SOURCES)}.")
+    added = skipped = 0
+    for name, phone in contacts:
+        name = (name or "").strip()
+        if not name or any(u.display_name == name and u.phone == phone
+                           for u in book.users.values()):
+            skipped += 1
+            continue
+        base = _slugify_contact_id(name)
+        user_id, n = base, 2
+        while (user_id in book.users or user_id in RESERVED_USER_IDS
+               or user_id == book.self_user.id):
+            suffix = f"-{n}"
+            user_id = base[:16 - len(suffix)] + suffix
+            n += 1
+        book.add_user(UserProfile(id=user_id, display_name=name,
+                                  relation=Relation.ACQUAINTANCE,
+                                  phone=phone, source=source))
+        added += 1
+    return added, skipped
 
 
 # ---------------------------------------------------------------------------
@@ -1564,7 +1668,8 @@ class Communicator:
                  sample_seconds: float = DEFAULT_SAMPLE_SECONDS,
                  spam_limit: int = SPAM_WORD_LIMIT,
                  spam_window_seconds: float = SPAM_WINDOW_SECONDS,
-                 spam_kick_seconds: float = SPAM_KICK_SECONDS) -> None:
+                 spam_kick_seconds: float = SPAM_KICK_SECONDS,
+                 stealth: bool = True) -> None:
         self.address_book = address_book
         self.address_book_path = address_book_path
         # Egzekwowanie reguły: bez wpisu "znajomy" nie ma połączenia.
@@ -1592,9 +1697,14 @@ class Communicator:
                 f"Znajomy {self.peer_user.id} nie ma unikalnego adresu "
                 "sieciowego. Dodaj go w swoim systemie: --set-network-id "
                 f"{self.peer_user.id} AA:BB:CC:DD:EE:FF")
+        # Maskowanie adresu sprzętowego (jak macchanger) i ukrywanie:
+        # w pakietach wychodzi losowy MAC, prawdziwy zostaje w książce.
+        self.stealth = stealth
+        self.masked_network_id = generate_masked_mac() if stealth else None
         self.cipher = PacketCipher(
             pair_passphrase, sender_id=address_book.self_user.id,
-            sender_network_id=address_book.self_user.network_id)
+            sender_network_id=(self.masked_network_id
+                               or address_book.self_user.network_id))
         self._receive_cipher = PacketCipher(
             pair_passphrase, sender_id=self.peer_user.id,
             sender_network_id=self.peer_user.network_id)
@@ -1626,6 +1736,7 @@ class Communicator:
         self._send_queue: queue.Queue[bytes] = queue.Queue(maxsize=50)
         self._play_queue: queue.Queue[bytes] = queue.Queue(maxsize=50)
         self._known_sessions: set[bytes] = set()
+        self.opus = OpusCodec() if self.config.codec == "opus" else None
         self._rejected_senders: set[str] = set()
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -1646,7 +1757,10 @@ class Communicator:
             return None
         if network_id is not None \
                 and network_id != self.peer_user.network_id:
-            return None
+            # Znajomy maskuje adres sprzętowy losowym MAC-iem (stealth):
+            # tożsamość potwierdza hasło pary i szyfrowanie, nie adres.
+            if not (self.stealth and is_masked_mac(network_id)):
+                return None
         return self._receive_cipher
 
     # -- swobodne zarządzanie połączeniem -----------------------------------
@@ -1675,9 +1789,13 @@ class Communicator:
                 f"Znajomy {peer_user.id} nie ma unikalnego adresu "
                 "sieciowego. Dodaj go w swoim systemie: --set-network-id "
                 f"{peer_user.id} AA:BB:CC:DD:EE:FF")
+        if self.stealth:
+            self.masked_network_id = generate_masked_mac()
         self.cipher = PacketCipher(
             pair_passphrase, sender_id=self.address_book.self_user.id,
-            sender_network_id=self.address_book.self_user.network_id or "")
+            sender_network_id=(self.masked_network_id
+                               or self.address_book.self_user.network_id
+                               or ""))
         self._receive_cipher = PacketCipher(
             pair_passphrase, sender_id=peer_user.id,
             sender_network_id=peer_user.network_id)
@@ -1980,7 +2098,8 @@ class Communicator:
                 pcm = self._send_queue.get(timeout=0.2)
             except queue.Empty:
                 continue
-            packet = self.cipher.encrypt_frame(self._sequence, pcm)
+            payload = self.opus.encode(pcm) if self.opus else pcm
+            packet = self.cipher.encrypt_frame(self._sequence, payload)
             self._sequence += 1
             try:
                 self.sock.sendto(packet, self.peer)
@@ -2031,7 +2150,9 @@ class Communicator:
                       f"z adresu {address[0]}:{address[1]}")
             for ready in self.jitter.push(packet):
                 try:
-                    self._play_queue.put_nowait(ready.pcm)
+                    self._play_queue.put_nowait(
+                        self.opus.decode(ready.pcm) if self.opus
+                        else ready.pcm)
                 except queue.Full:
                     pass
 
@@ -2502,12 +2623,33 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--always-on", action="store_true",
                         help="nadawanie PTT włączone od razu po akceptacji "
                              "połączenia")
+    parser.add_argument("--no-stealth", action="store_true",
+                        help="wyłącz maskowanie adresu sprzętowego "
+                             "(domyślnie włączone: losowy MAC w pakietach, "
+                             "brak odpowiedzi na skanowanie)")
+    parser.add_argument("--pairing-code", action="store_true",
+                        help="pokaż własny kod parowania QR (X25519)")
+    parser.add_argument("--pair", metavar="KOD",
+                        help="sparuj ze znajomym z jego kodu QR: dodaje go "
+                             "jako znajomego i wylicza wspólny sekret pary")
+    parser.add_argument("--asr", action="store_true",
+                        help="rozpoznawanie mowy komend z mikrofonu "
+                             "(Vosk offline, model polski w VOSK_MODEL_DIR)")
+    parser.add_argument("--codec", choices=["opus", "pcm"], default="opus",
+                        help="kodek audio: opus (~24 kbit/s, wymaga "
+                             "opuslib) albo pcm (bez kompresji)")
     parser.add_argument("--dnd", action="store_true",
                         help="start w trybie 'nie przeszkadzać': przy "
                              "połączeniu od znajomego słychać tylko "
                              "dzwoneczek, do akceptacji/odrzucenia")
     parser.add_argument("--call", action="store_true",
                         help="od razu inicjuj połączenie ze znajomym")
+    parser.add_argument("--import-contacts", metavar="PLIK",
+                        help="importuj kontakty z eksportu .vcf/.csv/.json "
+                             "(Messenger/WhatsApp/Signal/Telegram)")
+    parser.add_argument("--source", default="phone",
+                        choices=sorted(CONTACT_SOURCES),
+                        help="źródło importowanych kontaktów")
     parser.add_argument("--generate-token", action="store_true",
                         help="wygeneruj losowy token logowania dla właściciela "
                              "książki (dzierżawa lifetime) i pokaż go raz")
@@ -2811,6 +2953,56 @@ def main(argv: list[str] | None = None) -> int:
         except (ValueError, FileNotFoundError) as exc:
             raise SystemExit(str(exc)) from exc
 
+    if args.pairing_code or args.pair:
+        from pairing import (derive_pair_secret, generate_keypair,
+                             make_pairing_code, pairing_qr_ascii,
+                             parse_pairing_code)
+        key_file = Path("pairing_key.json")
+        if key_file.exists():
+            keys = json.loads(key_file.read_text(encoding="utf-8"))
+            private_b64, public_b64 = keys["private"], keys["public"]
+        else:
+            private_b64, public_b64 = generate_keypair()
+            key_file.write_text(json.dumps(
+                {"private": private_b64, "public": public_b64}),
+                encoding="utf-8")
+            key_file.chmod(0o600)
+        if args.pairing_code:
+            code = make_pairing_code(
+                book.self_user.id, book.self_user.display_name,
+                book.self_user.network_id, public_b64)
+            qr = pairing_qr_ascii(code)
+            if qr:
+                print(qr)
+            print(code)
+            print("Pokaż ten kod znajomemu do zeskanowania/wklejenia "
+                  "(--pair KOD). Klucz prywatny zostaje tylko u Ciebie.")
+            return 0
+        payload = parse_pairing_code(args.pair)
+        secret = derive_pair_secret(private_b64, payload["pubkey"])
+        env_name = f"COMMUNICATOR_PASSPHRASE_{payload['id'].upper()}"
+        book.add_user(UserProfile(
+            id=payload["id"], display_name=payload.get("name")
+            or payload["id"], relation=Relation.FRIEND,
+            address=payload.get("address"), port=payload.get("port", 5005),
+            network_id=payload.get("network_id"),
+            passphrase_env=env_name), replace=True)
+        book.save(book_path)
+        print(f"Sparowano: {payload['id']} dodany jako znajomy. "
+              f"Ustaw sekret pary w środowisku:\n"
+              f"export {env_name}={secret}")
+        return 0
+
+    if args.import_contacts:
+        contacts = parse_contacts_file(args.import_contacts)
+        added, skipped = import_contacts(book, contacts, args.source)
+        book.save(book_path)
+        print(f"Import ({args.source}): dodano {added}, pominięto "
+              f"{skipped} (duplikaty/brak nazwy). Wszyscy jako kontakt "
+              "bez prawa połączenia, dopóki nie oznaczysz ich jako "
+              "znajomych.")
+        return 0
+
     if args.generate_token:
         if not book.self_user.has_owner_permissions:
             raise SystemExit(
@@ -2885,7 +3077,8 @@ def main(argv: list[str] | None = None) -> int:
             peer=args.peer,
             listen_port=args.port,
             passphrase=passphrase,
-            config=ChannelConfig(vad_threshold=args.vad_threshold),
+            config=ChannelConfig(vad_threshold=args.vad_threshold,
+                                 codec=args.codec),
             input_device=device(args.input_device),
             output_device=device(args.output_device),
             dnd=args.dnd,

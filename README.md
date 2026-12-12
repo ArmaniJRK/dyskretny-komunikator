@@ -469,3 +469,17 @@ powiedziane na głos, gdy przyszłe rozpoznawanie mowy przekaże je przez
   przerywa całą kolejkę.
 - `all` i `noone` to zarezerwowane identyfikatory: nie można dodać
   użytkownika o takim id.
+
+## Kodek Opus, komendy głosowe, parowanie QR, Android
+
+- **Opus** (`--codec opus`, domyślnie): ramka 640 B PCM kompresowana do
+  ok. 46 B (~24 kbit/s); wymaga `opuslib` + libopus, bez niego działa PCM.
+- **Komendy głosowe** (`--asr`): rozpoznawanie mowy Vosk offline (model
+  polski w `VOSK_MODEL_DIR`); rozpoznany tekst idzie do tego samego
+  parsera co komendy wpisywane, a głos mówcy jest weryfikowany względem
+  profilu domyślnego głosu właściciela.
+- **Parowanie QR/X25519**: `--pairing-code` pokazuje własny kod QR,
+  `--pair KOD` dodaje znajomego i wylicza wspólny sekret pary zamiast
+  ręcznego hasła. Klucz prywatny: `pairing_key.json` (poza gitem).
+- **Android**: szkielet aplikacji w `android/` (PTT, UDP, AES-256-GCM),
+  budowa w Android Studio.
