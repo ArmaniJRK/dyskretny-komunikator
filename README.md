@@ -483,3 +483,16 @@ powiedziane na głos, gdy przyszłe rozpoznawanie mowy przekaże je przez
   ręcznego hasła. Klucz prywatny: `pairing_key.json` (poza gitem).
 - **Android**: szkielet aplikacji w `android/` (PTT, UDP, AES-256-GCM),
   budowa w Android Studio.
+
+## Reguła transport-tor
+
+Przy `--transport tor` ruch komunikatora idzie przez sieć **Tor**
+zamiast bezpośredniego UDP:
+
+- UDP nie przechodzi przez Tor, więc pakiety idą połączeniem TCP przez
+  lokalny proxy SOCKS5 Tora (`127.0.0.1:9050`) do adresu `.onion`
+  znajomego, z prefiksem długości ramki (`tor_transport.py`),
+- szyfrowanie AES-256-GCM, reguła tylko-znajomy, dzwonek i akceptacja
+  działają tak samo; Tor dokłada ukrycie adresów IP obu stron,
+- wymaga działającego Tora (Tor Browser albo usługa `tor`) i usługi
+  onion po stronie odbiorcy wskazującej na port komunikatora.

@@ -2635,6 +2635,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--asr", action="store_true",
                         help="rozpoznawanie mowy komend z mikrofonu "
                              "(Vosk offline, model polski w VOSK_MODEL_DIR)")
+    parser.add_argument("--transport", choices=["udp", "tor"],
+                        default="udp",
+                        help="reguła transport-tor: ruch przez sieć Tor "
+                             "(SOCKS5 127.0.0.1:9050, adres .onion "
+                             "znajomego) zamiast bezpośredniego UDP")
     parser.add_argument("--codec", choices=["opus", "pcm"], default="opus",
                         help="kodek audio: opus (~24 kbit/s, wymaga "
                              "opuslib) albo pcm (bez kompresji)")
