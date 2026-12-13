@@ -495,7 +495,10 @@ zamiast bezpośredniego UDP:
 - szyfrowanie AES-256-GCM, reguła tylko-znajomy, dzwonek i akceptacja
   działają tak samo; Tor dokłada ukrycie adresów IP obu stron,
 - wymaga działającego Tora (Tor Browser albo usługa `tor`) i usługi
-  onion po stronie odbiorcy wskazującej na port komunikatora.
+  onion po stronie odbiorcy wskazującej na port komunikatora,
+- `--transport tor` jest podpięty pod sesję: wysyłka idzie przez
+  SOCKS5 do adresu `.onion` znajomego z książki, odbiór nasłuchuje
+  na lokalnym porcie TCP usługi onion.
 
 ## Sygnalizacja Redis (presence + skrzynka zaproszeń)
 

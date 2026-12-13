@@ -49,3 +49,41 @@ class TorTransportTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TorSessionTests(unittest.TestCase):
+    def test_invite_over_tor_transport_rings(self):
+        import os
+        import threading
+        import time
+
+        from communicator import Communicator, example_address_book
+        from tor_transport import send_packet
+
+        os.environ["COMMUNICATOR_PASSPHRASE_BAKITA"] = "haslo-testowe"
+        book = example_address_book()
+        receiver = Communicator(address_book=book, peer_user_id="bakita",
+                                listen_port=0, transport="tor",
+                                passphrase="haslo-testowe")
+        port = receiver.sock.getsockname()[1]
+        thread = threading.Thread(target=receiver._receiver_loop,
+                                  daemon=True)
+        thread.start()
+        # nadawca: pakiet invite zaszyfrowany jak w sesji Bakity
+        sender = Communicator.__new__(Communicator)
+        from communicator import PacketCipher
+        cipher = PacketCipher("haslo-testowe", sender_id="bakita",
+                              sender_network_id="02:00:00:00:00:02")
+        packet = cipher.encrypt_control(0, {
+            "type": "invite", "call_id": "tor-call",
+            "from": "bakita", "to": "armani"})
+        conn = socket.create_connection(("127.0.0.1", port))
+        send_packet(conn, packet)
+        deadline = time.time() + 5
+        while time.time() < deadline and \
+                receiver.call.state.name != "RINGING":
+            time.sleep(0.05)
+        self.assertEqual(receiver.call.state.name, "RINGING")
+        conn.close()
+        receiver.stop_event.set()
+        receiver.sock.close()

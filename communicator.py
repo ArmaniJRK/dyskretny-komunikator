@@ -1669,7 +1669,8 @@ class Communicator:
                  spam_limit: int = SPAM_WORD_LIMIT,
                  spam_window_seconds: float = SPAM_WINDOW_SECONDS,
                  spam_kick_seconds: float = SPAM_KICK_SECONDS,
-                 stealth: bool = True) -> None:
+                 stealth: bool = True,
+                 transport: str = "udp") -> None:
         self.address_book = address_book
         self.address_book_path = address_book_path
         # Egzekwowanie reguły: bez wpisu "znajomy" nie ma połączenia.
@@ -1738,10 +1739,22 @@ class Communicator:
         self._known_sessions: set[bytes] = set()
         self.opus = OpusCodec() if self.config.codec == "opus" else None
         self._rejected_senders: set[str] = set()
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.sock.bind(("0.0.0.0", listen_port))
-        self.sock.settimeout(0.5)
+        # Reguła transport-tor: TCP przez SOCKS5 Tora do adresu .onion
+        # znajomego; odbiór na lokalnym porcie TCP (usługa onion).
+        self.transport = transport
+        self._tor_sock: socket.socket | None = None
+        self._tor_lock = threading.Lock()
+        if transport == "tor":
+            self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            self.sock.bind(("127.0.0.1", listen_port))
+            self.sock.listen(1)
+            self.sock.settimeout(0.5)
+        else:
+            self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            self.sock.bind(("0.0.0.0", listen_port))
+            self.sock.settimeout(0.5)
 
     def authorized_cipher(self, sender_id: str,
                           network_id: str | None = None
@@ -1824,7 +1837,7 @@ class Communicator:
                 self._control_sequence, message)
             self._control_sequence += 1
         try:
-            self.sock.sendto(packet, self.peer)
+            self._send_packet(packet)
         except OSError as exc:
             print(f"\nBłąd wysyłania komunikatu: {exc}", file=sys.stderr)
 
@@ -2092,6 +2105,28 @@ class Communicator:
 
     # -- wątki sieciowe -----------------------------------------------------
 
+    def _send_packet(self, packet: bytes) -> None:
+        """Wysyła pakiet wybranym transportem: UDP albo transport-tor."""
+        if self.transport != "tor":
+            self.sock.sendto(packet, self.peer)
+            return
+        from tor_transport import send_packet, socks5_connect
+        with self._tor_lock:
+            if self._tor_sock is None:
+                host = self.peer_user.address or ""
+                if not host.endswith(".onion"):
+                    raise OSError(
+                        "transport-tor wymaga adresu .onion znajomego "
+                        "w książce adresowej.")
+                self._tor_sock = socks5_connect(
+                    "127.0.0.1", 9050, host, self.peer_user.port)
+            try:
+                send_packet(self._tor_sock, packet)
+            except OSError:
+                self._tor_sock.close()
+                self._tor_sock = None
+                raise
+
     def _sender_loop(self) -> None:
         while not self.stop_event.is_set():
             try:
@@ -2102,11 +2137,14 @@ class Communicator:
             packet = self.cipher.encrypt_frame(self._sequence, payload)
             self._sequence += 1
             try:
-                self.sock.sendto(packet, self.peer)
+                self._send_packet(packet)
             except OSError as exc:
                 print(f"\nBłąd wysyłania: {exc}", file=sys.stderr)
 
     def _receiver_loop(self) -> None:
+        if self.transport == "tor":
+            self._tor_receiver_loop()
+            return
         while not self.stop_event.is_set():
             try:
                 data, address = self.sock.recvfrom(65_535)
@@ -2114,47 +2152,68 @@ class Communicator:
                 continue
             except OSError:
                 break
+            self._handle_datagram(data, address)
 
+    def _tor_receiver_loop(self) -> None:
+        """Odbiór transport-tor: lokalny port TCP usługi onion."""
+        from tor_transport import recv_packet
+        while not self.stop_event.is_set():
             try:
-                sender_id, network_id = peek_sender_identity(data)
-            except (ValueError, UnicodeDecodeError):
-                continue  # obcy ruch UDP: ignorujemy
-
-            cipher = self.authorized_cipher(sender_id, network_id)
-            if cipher is None:
-                if sender_id not in self._rejected_senders:
-                    self._rejected_senders.add(sender_id)
-                    print(f"\nOdrzucono połączenie od '{sender_id}': "
-                          "nie jest wybranym znajomym z książki adresowej.")
+                conn, address = self.sock.accept()
+            except socket.timeout:
                 continue
+            except OSError:
+                break
+            with conn:
+                conn.settimeout(1.0)
+                while not self.stop_event.is_set():
+                    try:
+                        data = recv_packet(conn)
+                    except (OSError, socket.timeout):
+                        break
+                    if not data:
+                        break
+                    self._handle_datagram(data, address)
 
+    def _handle_datagram(self, data: bytes, address) -> None:
+        try:
+            sender_id, network_id = peek_sender_identity(data)
+        except (ValueError, UnicodeDecodeError):
+            return  # obcy ruch: ignorujemy
+        cipher = self.authorized_cipher(sender_id, network_id)
+        if cipher is None:
+            if sender_id not in self._rejected_senders:
+                self._rejected_senders.add(sender_id)
+                print(f"\nOdrzucono połączenie od '{sender_id}': "
+                      "nie jest wybranym znajomym z książki adresowej.")
+            return
+        try:
+            packet = cipher.decrypt_packet(data)
+        except ValueError:
+            return
+        if packet.sender_id != sender_id:
+            return
+        if packet.kind == KIND_CONTROL:
+            self._handle_control(packet)
+            return
+        # Audio tylko po akceptacji połączenia; w stanie disabled,
+        # dzwonienia i DND ramki głosowe są odrzucane.
+        if not self.call.audio_allowed:
+            return
+        if not self.replay.accept(packet):
+            return
+        if packet.session_id not in self._known_sessions:
+            self._known_sessions.add(packet.session_id)
+            print(f"\nPołączono ze znajomym "
+                  f"{self.peer_user.display_name} ({self.peer_user.id}) "
+                  f"transportem {self.transport}.")
+        for ready in self.jitter.push(packet):
             try:
-                packet = cipher.decrypt_packet(data)
-            except ValueError:
-                continue
-            if packet.sender_id != sender_id:
-                continue
-            if packet.kind == KIND_CONTROL:
-                self._handle_control(packet)
-                continue
-            # Audio tylko po akceptacji połączenia; w stanie disabled,
-            # dzwonienia i DND ramki głosowe są odrzucane.
-            if not self.call.audio_allowed:
-                continue
-            if not self.replay.accept(packet):
-                continue
-            if packet.session_id not in self._known_sessions:
-                self._known_sessions.add(packet.session_id)
-                print(f"\nPołączono ze znajomym "
-                      f"{self.peer_user.display_name} ({self.peer_user.id}) "
-                      f"z adresu {address[0]}:{address[1]}")
-            for ready in self.jitter.push(packet):
-                try:
-                    self._play_queue.put_nowait(
-                        self.opus.decode(ready.pcm) if self.opus
-                        else ready.pcm)
-                except queue.Full:
-                    pass
+                self._play_queue.put_nowait(
+                    self.opus.decode(ready.pcm) if self.opus
+                    else ready.pcm)
+            except queue.Full:
+                pass
 
     # -- audio --------------------------------------------------------------
 
@@ -3098,6 +3157,7 @@ def main(argv: list[str] | None = None) -> int:
             spam_limit=args.spam_limit,
             spam_window_seconds=args.spam_window_seconds,
             spam_kick_seconds=args.spam_kick_seconds,
+            transport=args.transport,
         )
     except (PermissionError, ValueError) as exc:
         raise SystemExit(str(exc)) from exc
