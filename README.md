@@ -509,7 +509,13 @@ zamiast bezpośredniego UDP:
 - **skrzynka zaproszeń na Streamach** (`invite:<user>`) z potwierdzeniem
   odbioru ACK: zaproszenie czeka na odbiorcę także offline, jak backlog
   w częściowej resynchronizacji PSYNC, i znika dopiero po ACK,
-- włączenie: `--redis-url redis://127.0.0.1:6379/0` (pakiet `redis`);
-  bez serwera moduł działa na odpowiedniku w pamięci (testy/jeden proces),
+- włączenie: `--redis-url redis://127.0.0.1:6379/0` (pakiet `redis`,
+  `pip install redis`); sesja co 10 s odświeża presence, przy
+  dzwonieniu pokazuje, czy znajomy jest online, i zostawia zaproszenie
+  w jego skrzynce, a co 2 s sprawdza własną skrzynkę — zaproszenie
+  dzwoni tylko od wybranego znajomego z książki (obcy jest odrzucany
+  i potwierdzany ACK), audio dalej dopiero po akceptacji; gdy Redis
+  jest niedostępny, sesja działa dalej bez sygnalizacji,
+- bez serwera moduł działa na odpowiedniku w pamięci (testy/jeden proces),
 - Redis widzi tylko metadane sygnalizacji; audio i treść dalej szyfruje
   AES-256-GCM, więc najlepiej stawiać własny Redis.

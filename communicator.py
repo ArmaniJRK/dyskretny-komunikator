@@ -1669,8 +1669,9 @@ class Communicator:
                  spam_limit: int = SPAM_WORD_LIMIT,
                  spam_window_seconds: float = SPAM_WINDOW_SECONDS,
                  spam_kick_seconds: float = SPAM_KICK_SECONDS,
-                 stealth: bool = True,
-                 transport: str = "udp") -> None:
+                 stealth: bool = False,
+                 transport: str = "udp",
+                 redis_signaling=None) -> None:
         self.address_book = address_book
         self.address_book_path = address_book_path
         # Egzekwowanie reguły: bez wpisu "znajomy" nie ma połączenia.
@@ -1742,6 +1743,11 @@ class Communicator:
         # Reguła transport-tor: TCP przez SOCKS5 Tora do adresu .onion
         # znajomego; odbiór na lokalnym porcie TCP (usługa onion).
         self.transport = transport
+        # Sygnalizacja Redis (opcjonalna, --redis-url): presence z TTL
+        # i skrzynka zaproszeń z ACK. None = wyłączona, sesja działa
+        # jak dotychczas po UDP / transport-tor.
+        self.redis_signaling = redis_signaling
+        self._redis_warned = False
         self._tor_sock: socket.socket | None = None
         self._tor_lock = threading.Lock()
         if transport == "tor":
@@ -1884,6 +1890,17 @@ class Communicator:
             print(exc)
             return
         self._ringing_notified_for = None
+        if self.redis_signaling is not None:
+            # Presence przed dzwonieniem + zaproszenie do skrzynki:
+            # czeka na odbiorcę z ACK także, gdy jest offline.
+            try:
+                online = self.redis_signaling.is_online(self.peer_user.id)
+                self.redis_signaling.send_invite(self.peer_user.id, call_id)
+                print(f"Redis: {self.peer_user.display_name} jest "
+                      f"{'online' if online else 'offline'}; zaproszenie "
+                      "czeka w skrzynce do potwierdzenia (ACK).")
+            except Exception as exc:  # Redis niedostępny: dzwonimy dalej
+                self._redis_warn(exc)
         self._send_control("invite", call_id)
         print(f"Dzwonię do {self.peer_user.display_name} "
               f"({self.peer_user.id})… czekam na akceptację "
@@ -2087,20 +2104,82 @@ class Communicator:
                       "Stan: disabled.")
                 self._advance_call_queue()  # następny z "polacz all"
 
+    def _redis_warn(self, exc: Exception) -> None:
+        if not self._redis_warned:
+            self._redis_warned = True
+            print(f"\nRedis niedostępny ({exc}); sygnalizacja działa "
+                  "dalej bez presence i skrzynki zaproszeń.",
+                  file=sys.stderr)
+
+    def _redis_heartbeat(self) -> None:
+        if self.redis_signaling is None:
+            return
+        try:
+            self.redis_signaling.heartbeat()
+        except Exception as exc:
+            self._redis_warn(exc)
+
+    def _poll_redis_invites(self) -> None:
+        """Zaproszenia ze skrzynki Redis: ta sama reguła co UDP —
+        dzwonić może tylko wybrany znajomy z książki, audio dopiero
+        po akceptacji. Każde zaproszenie potwierdzamy ACK."""
+        if self.redis_signaling is None:
+            return
+        try:
+            invites = self.redis_signaling.pending_invites()
+        except Exception as exc:
+            self._redis_warn(exc)
+            return
+        for invite in invites:
+            try:
+                self.redis_signaling.ack_invite(invite["entry_id"])
+            except Exception as exc:
+                self._redis_warn(exc)
+            sender_id = invite.get("from")
+            call_id = invite.get("call_id") or ""
+            if sender_id != self.peer_user.id \
+                    or not self.address_book.can_connect(sender_id) \
+                    or self.spam_guard.is_kicked(sender_id):
+                print(f"\nOdrzucono zaproszenie Redis od '{sender_id}': "
+                      "nie jest wybranym znajomym z książki adresowej "
+                      "albo ma kick za spam.")
+                continue
+            action = self.call.on_invite(call_id)
+            if action == "ring":
+                print(f"\n\a{incoming_call_announcement(self.peer_user)}")
+                print(f"Tryb: {self.call.availability.label_pl}. "
+                      "(zaproszenie ze skrzynki Redis)")
+                self._send_control("ringing", call_id)
+            elif action == "duplicate":
+                self._send_control("ringing", call_id)
+            elif action == "accept_again":
+                self._send_control("accept", call_id)
+            else:  # busy
+                self._send_control("busy", call_id)
+
     def _signaling_loop(self) -> None:
         """Retransmisja zaproszenia i timeout dzwonienia."""
         last_invite = 0.0
+        last_heartbeat = 0.0
+        last_poll = 0.0
         while not self.stop_event.is_set():
             if self.call.tick() == "timeout":
                 self.transmitting.clear()
                 print("\nBrak odpowiedzi — połączenie wygasło. "
                       "Stan: disabled.")
                 self._advance_call_queue()  # następny z "polacz all"
+            now = time.monotonic()
             if self.call.state is CallState.CALLING and self.call.call_id:
-                now = time.monotonic()
                 if now - last_invite >= 2.0:
                     last_invite = now
                     self._send_control("invite", self.call.call_id)
+            if self.redis_signaling is not None:
+                if now - last_heartbeat >= 10.0:
+                    last_heartbeat = now
+                    self._redis_heartbeat()  # presence TTL 30 s
+                if now - last_poll >= 2.0:
+                    last_poll = now
+                    self._poll_redis_invites()
             self.stop_event.wait(0.25)
 
     # -- wątki sieciowe -----------------------------------------------------
@@ -2683,9 +2762,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="nadawanie PTT włączone od razu po akceptacji "
                              "połączenia")
     parser.add_argument("--no-stealth", action="store_true",
-                        help="wyłącz maskowanie adresu sprzętowego "
-                             "(domyślnie włączone: losowy MAC w pakietach, "
-                             "brak odpowiedzi na skanowanie)")
+                        help="ścisła kontrola adresu sieciowego z książki "
+                             "adresowej (to jest zachowanie domyślne: pakiet "
+                             "z innym adresem niż w książce jest odrzucany)")
     parser.add_argument("--pairing-code", action="store_true",
                         help="pokaż własny kod parowania QR (X25519)")
     parser.add_argument("--pair", metavar="KOD",
@@ -3138,6 +3217,19 @@ def main(argv: list[str] | None = None) -> int:
             return None
         return int(value) if value.isdigit() else value
 
+    redis_signaling = None
+    if args.redis_url:
+        from redis_signaling import RedisSignaling
+        try:
+            redis_signaling = RedisSignaling(
+                book.self_user.id, redis_url=args.redis_url)
+        except ImportError as exc:
+            raise SystemExit(
+                "Sygnalizacja Redis wymaga pakietu redis: "
+                "pip install redis") from exc
+        print("Sygnalizacja Redis włączona: presence z TTL i skrzynka "
+              "zaproszeń z ACK.")
+
     try:
         communicator = Communicator(
             address_book=book,
@@ -3158,6 +3250,7 @@ def main(argv: list[str] | None = None) -> int:
             spam_window_seconds=args.spam_window_seconds,
             spam_kick_seconds=args.spam_kick_seconds,
             transport=args.transport,
+            redis_signaling=redis_signaling,
         )
     except (PermissionError, ValueError) as exc:
         raise SystemExit(str(exc)) from exc
