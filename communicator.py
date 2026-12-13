@@ -2635,6 +2635,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--asr", action="store_true",
                         help="rozpoznawanie mowy komend z mikrofonu "
                              "(Vosk offline, model polski w VOSK_MODEL_DIR)")
+    parser.add_argument("--redis-url",
+                        help="sygnalizacja Redis: presence z TTL i "
+                             "skrzynka zaproszeń z ACK "
+                             "(np. redis://127.0.0.1:6379/0)")
     parser.add_argument("--transport", choices=["udp", "tor"],
                         default="udp",
                         help="reguła transport-tor: ruch przez sieć Tor "

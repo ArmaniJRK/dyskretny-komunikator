@@ -496,3 +496,17 @@ zamiast bezpośredniego UDP:
   działają tak samo; Tor dokłada ukrycie adresów IP obu stron,
 - wymaga działającego Tora (Tor Browser albo usługa `tor`) i usługi
   onion po stronie odbiorcy wskazującej na port komunikatora.
+
+## Sygnalizacja Redis (presence + skrzynka zaproszeń)
+
+`redis_signaling.py` dokłada do komunikatora pomysły z Redisa/PSYNC:
+
+- **presence z TTL** (`presence:<user>`, 30 s): przed dzwonieniem widać,
+  czy znajomy jest online; klucz sam wygasa po rozłączeniu,
+- **skrzynka zaproszeń na Streamach** (`invite:<user>`) z potwierdzeniem
+  odbioru ACK: zaproszenie czeka na odbiorcę także offline, jak backlog
+  w częściowej resynchronizacji PSYNC, i znika dopiero po ACK,
+- włączenie: `--redis-url redis://127.0.0.1:6379/0` (pakiet `redis`);
+  bez serwera moduł działa na odpowiedniku w pamięci (testy/jeden proces),
+- Redis widzi tylko metadane sygnalizacji; audio i treść dalej szyfruje
+  AES-256-GCM, więc najlepiej stawiać własny Redis.
