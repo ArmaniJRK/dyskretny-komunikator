@@ -48,6 +48,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import hashlib
+import hmac
 import secrets
 import heapq
 import ipaddress
@@ -258,6 +259,8 @@ def command_help_text() -> str:
                  "(przed połączeniem)")
     lines.append("  w książce: polacz <id> | dodaj <id> [nazwa] [znajomy] |")
     lines.append("             usun <id> | dodaj adres <id> <MAC/IP> | wyjdz")
+    lines.append("             oznacz <id> [dystans_m]  flaga psów Przypała")
+    lines.append("             odznacz <id>             zdejmij flagę psów")
     return "\n".join(lines)
 
 
@@ -337,6 +340,21 @@ def parse_thought_command(text: str, users=()) -> ParsedCommand | None:
             return None
         return ParsedCommand("remove_user",
                              target_id=book_tokens[1].lower())
+    if book_norm[0] in ("oznacz", "setdogflag"):
+        # Flaga psów Przypała: "oznacz michal" albo "oznacz michal 250".
+        if len(book_tokens) < 2:
+            return None
+        distance = book_tokens[2] if len(book_tokens) > 2 else None
+        if distance is not None and not distance.replace(".", "", 1).isdigit():
+            return None
+        return ParsedCommand("set_dog_flag",
+                             target_id=book_tokens[1].lower(),
+                             argument=distance)
+    if book_norm[0] in ("odznacz", "cleardogflag"):
+        if len(book_tokens) < 2:
+            return None
+        return ParsedCommand("clear_dog_flag",
+                             target_id=book_tokens[1].lower())
 
     call_verbs = {"zadzwon", "polacz2user", "polacz", "dzwon"}
     if normalized[0] in call_verbs and len(normalized) >= 2:
@@ -383,7 +401,8 @@ class BookMode:
 
     in_book: bool = False
     BOOK_COMMANDS = frozenset(
-        {"c", "add_user", "remove_user", "add_network_id"})
+        {"c", "add_user", "remove_user", "add_network_id",
+         "set_dog_flag", "clear_dog_flag"})
 
     def enter(self) -> None:
         self.in_book = True
@@ -396,7 +415,7 @@ class BookMode:
         if command in self.BOOK_COMMANDS and not self.in_book:
             return ("Najpierw wypowiedz komendę ksiazka. Dopiero w "
                     "książce dostępne są: polacz, dodaj, usun, "
-                    "dodaj adres. Wyjście: wyjdz.")
+                    "dodaj adres, oznacz, odznacz. Wyjście: wyjdz.")
         return None
 
 
@@ -441,6 +460,49 @@ def is_masked_mac(value: str) -> bool:
     return bool(first & 0x02) and not (first & 0x01)
 
 
+# Maskowanie adresu w pakietach (stealth) działa inaczej niż losowy MAC:
+# nadawca i odbiorca niezależnie wyliczają ten sam pseudonim z hasła pary
+# (HMAC), id nadawcy i bieżącej epoki godzinowej. Prawdziwy adres z
+# książki nie wychodzi w pakietach, pseudonim zmienia się co godzinę,
+# a odbiorca przyjmuje wyłącznie dokładną wyliczoną wartość (bieżąca
+# epoka ±1 na granicy godziny i rozjazd zegarów). Losowy zamaskowany
+# MAC, który nie wynika z hasła pary, jest odrzucany tak samo jak obcy
+# adres — maskowanie nie osłabia kontroli adresu.
+MASK_EPOCH_SECONDS = 3600
+
+
+def derive_masked_network_id(pair_passphrase: str, sender_id: str,
+                             *, epoch: int | None = None,
+                             now: float | None = None) -> str:
+    """Pseudonim sieciowy nadawcy dla danej epoki, w formacie MAC."""
+    if epoch is None:
+        epoch = int((time.time() if now is None else now)
+                    // MASK_EPOCH_SECONDS)
+    digest = hmac.new(
+        pair_passphrase.encode("utf-8"),
+        f"masked-network-id:{sender_id.lower()}:{epoch}".encode("utf-8"),
+        hashlib.sha256).digest()
+    octets = bytearray(digest[:6])
+    octets[0] = (octets[0] & 0xFE) | 0x02  # lokalnie administrowany unicast
+    return ":".join(f"{byte:02X}" for byte in octets)
+
+
+def is_valid_masked_network_id(pair_passphrase: str, sender_id: str,
+                               network_id: str,
+                               *, now: float | None = None) -> bool:
+    """Czy pseudonim zgadza się z wyliczonym dla epoki bieżącej ±1."""
+    if not is_masked_mac(network_id or ""):
+        return False
+    epoch = int((time.time() if now is None else now)
+                // MASK_EPOCH_SECONDS)
+    return any(
+        hmac.compare_digest(
+            network_id.upper(),
+            derive_masked_network_id(pair_passphrase, sender_id,
+                                     epoch=candidate))
+        for candidate in (epoch - 1, epoch, epoch + 1))
+
+
 class Relation(str, Enum):
     """Relacja użytkownika w książce adresowej."""
 
@@ -483,7 +545,16 @@ class UserProfile:
                         WRITE_EXTERNAL_STORAGE. Każdy inny użytkownik ma
                         FAKEROOT_PERMISSION + WRITE_EXTERNAL_STORAGE tylko
                         we własnym systemie i nie może ingerować
-                        w system innych użytkowników.
+                        w system innych użytkowników,
+        dog_flag:       flaga psów Przypała: właściciel książki może
+                        oznaczyć dowolnego użytkownika w swojej książce
+                        (niezależnie od relacji); gdy oznaczony zbliży
+                        się na alert_distance_m, słychać szczekające psy
+                        z kierunku nadejścia,
+        alert_distance_m: dystans powiadomienia Przypała w metrach
+                        (domyślnie 250),
+        alert_sound:    dźwięk alertu Przypała (domyślnie
+                        "barking_dogs" = szczekające psy).
     """
 
     id: str
@@ -498,6 +569,9 @@ class UserProfile:
     phone: str | None = None          # numer telefonu z kontaktów
     source: str | None = None         # skąd kontakt: phone/messenger/whatsapp/signal/telegram
     permissions: tuple[str, ...] = ()
+    dog_flag: bool = False            # flaga psów Przypała (oznacz/odznacz)
+    alert_distance_m: float = 250.0   # dystans powiadomienia Przypała
+    alert_sound: str = "barking_dogs"  # dźwięk alertu Przypała
     auth_token_hash: str | None = None  # SHA-256 tokenu logowania (nie sam token)
     token_lease: str | None = None      # "lifetime" = dzierżawa dożywotnia
 
@@ -509,6 +583,10 @@ class UserProfile:
         if not 1 <= self.port <= 65_535:
             raise ValueError(f"Nieprawidłowy port użytkownika {self.id}: "
                              f"{self.port}")
+        if self.alert_distance_m <= 0:
+            raise ValueError(
+                f"Dystans powiadomienia użytkownika {self.id} musi być "
+                f"dodatni: {self.alert_distance_m}")
         if self.network_id is not None:
             object.__setattr__(
                 self, "network_id", normalize_network_id(self.network_id))
@@ -585,6 +663,10 @@ class UserProfile:
             data["network_id"] = self.network_id
         if self.permissions:
             data["permissions"] = list(self.permissions)
+        if self.dog_flag:
+            data["dog_flag"] = True
+            data["alert_distance_m"] = self.alert_distance_m
+            data["alert_sound"] = self.alert_sound
         if self.auth_token_hash:
             data["auth_token_hash"] = self.auth_token_hash
         if self.token_lease:
@@ -613,6 +695,9 @@ class UserProfile:
             source=data.get("source"),
             network_id=data.get("network_id"),
             permissions=tuple(data.get("permissions", ())),
+            dog_flag=bool(data.get("dog_flag", False)),
+            alert_distance_m=float(data.get("alert_distance_m", 250.0)),
+            alert_sound=str(data.get("alert_sound", "barking_dogs")),
             auth_token_hash=data.get("auth_token_hash"),
             token_lease=data.get("token_lease"),
         )
@@ -1018,6 +1103,35 @@ class AddressBook:
         updated = dataclass_replace(user, relation=relation)
         self.users[user.id] = updated
         return updated
+
+    def set_dog_flag(self, user_id: str, enabled: bool = True,
+                     *, alert_distance_m: float | None = None,
+                     alert_sound: str | None = None) -> UserProfile:
+        """
+        Oznacza użytkownika flagą psów Przypała (albo ją zdejmuje).
+
+        Właściciel książki może oznaczyć dowolnego użytkownika w swojej
+        książce, niezależnie od relacji (friend/acquaintance/blocked).
+        Oznaczenie żyje tylko w tej książce: obcy nie może ingerować
+        w cudzą książkę ani system.
+        """
+        user = self.get(user_id)
+        if user is None:
+            raise ValueError(
+                f"Użytkownik '{user_id.lower()}' nie istnieje w książce "
+                "adresowej.")
+        updated = dataclass_replace(
+            user, dog_flag=enabled,
+            alert_distance_m=(user.alert_distance_m
+                              if alert_distance_m is None
+                              else float(alert_distance_m)),
+            alert_sound=alert_sound or user.alert_sound)
+        self.users[user.id] = updated
+        return updated
+
+    def dog_flagged_users(self) -> list[UserProfile]:
+        """Użytkownicy oznaczeni flagą psów Przypała w tej książce."""
+        return [u for u in self.users.values() if u.dog_flag]
 
     def to_dict(self) -> dict:
         return {
@@ -1699,10 +1813,16 @@ class Communicator:
                 f"Znajomy {self.peer_user.id} nie ma unikalnego adresu "
                 "sieciowego. Dodaj go w swoim systemie: --set-network-id "
                 f"{self.peer_user.id} AA:BB:CC:DD:EE:FF")
-        # Maskowanie adresu sprzętowego (jak macchanger) i ukrywanie:
-        # w pakietach wychodzi losowy MAC, prawdziwy zostaje w książce.
+        # Maskowanie adresu w pakietach (stealth): wychodzi pseudonim
+        # wyliczony z hasła pary i epoki godzinowej (HMAC), prawdziwy
+        # adres zostaje w książce. Odbiorca wylicza ten sam pseudonim,
+        # więc kontrola adresu działa dalej w pełni.
         self.stealth = stealth
-        self.masked_network_id = generate_masked_mac() if stealth else None
+        self._pair_passphrase = pair_passphrase
+        self.masked_network_id = (
+            derive_masked_network_id(pair_passphrase,
+                                     address_book.self_user.id)
+            if stealth else None)
         self.cipher = PacketCipher(
             pair_passphrase, sender_id=address_book.self_user.id,
             sender_network_id=(self.masked_network_id
@@ -1776,9 +1896,11 @@ class Communicator:
             return None
         if network_id is not None \
                 and network_id != self.peer_user.network_id:
-            # Znajomy maskuje adres sprzętowy losowym MAC-iem (stealth):
-            # tożsamość potwierdza hasło pary i szyfrowanie, nie adres.
-            if not (self.stealth and is_masked_mac(network_id)):
+            # Znajomy maskuje adres pseudonimem z hasła pary (stealth):
+            # przyjmujemy tylko dokładną wartość wyliczoną dla bieżącej
+            # epoki ±1. Losowy zamaskowany MAC jest odrzucany.
+            if not (self.stealth and is_valid_masked_network_id(
+                    self._pair_passphrase, sender_id, network_id)):
                 return None
         return self._receive_cipher
 
@@ -1808,8 +1930,10 @@ class Communicator:
                 f"Znajomy {peer_user.id} nie ma unikalnego adresu "
                 "sieciowego. Dodaj go w swoim systemie: --set-network-id "
                 f"{peer_user.id} AA:BB:CC:DD:EE:FF")
+        self._pair_passphrase = pair_passphrase
         if self.stealth:
-            self.masked_network_id = generate_masked_mac()
+            self.masked_network_id = derive_masked_network_id(
+                pair_passphrase, self.address_book.self_user.id)
         self.cipher = PacketCipher(
             pair_passphrase, sender_id=self.address_book.self_user.id,
             sender_network_id=(self.masked_network_id
@@ -2426,6 +2550,22 @@ class Communicator:
                 self._save_book()
                 print(f"Adres sieciowy użytkownika {user.display_name} "
                       f"({user.id}): {user.network_id}")
+            elif parsed.command == "set_dog_flag":
+                user = self.address_book.set_dog_flag(
+                    parsed.target_id or "", True,
+                    alert_distance_m=(float(parsed.argument)
+                                      if parsed.argument else None))
+                self._save_book()
+                print(f"🐕 Oznaczono flagą psów: {user.display_name} "
+                      f"({user.id}), dystans powiadomienia "
+                      f"{user.alert_distance_m:g} m. Szczekanie psów "
+                      "odezwie się z kierunku nadejścia.")
+            elif parsed.command == "clear_dog_flag":
+                user = self.address_book.set_dog_flag(
+                    parsed.target_id or "", False)
+                self._save_book()
+                print(f"Zdjęto flagę psów z użytkownika "
+                      f"{user.display_name} ({user.id}).")
         except (PermissionError, ValueError) as exc:
             print(exc)
 
@@ -2450,7 +2590,8 @@ class Communicator:
                 book_mode.enter()
                 print("Książka adresowa. Dostępne komendy: polacz <id>, "
                       "dodaj <id> [nazwa] [znajomy], usun <id>, "
-                      "dodaj adres <id> <MAC/IP>. Wyjście: wyjdz")
+                      "dodaj adres <id> <MAC/IP>, oznacz <id> [dystans], "
+                      "odznacz <id>. Wyjście: wyjdz")
                 print_users(self.address_book)
                 continue
             if command == "exit_book":
@@ -2465,7 +2606,8 @@ class Communicator:
             if hint:
                 print(hint)
                 continue
-            if command in ("add_user", "remove_user", "add_network_id"):
+            if command in ("add_user", "remove_user", "add_network_id",
+                           "set_dog_flag", "clear_dog_flag"):
                 self._book_command(parsed)
             elif command == "say":
                 self.send_text_message(parsed.text or "")
@@ -2732,9 +2874,11 @@ def print_users(book: AddressBook) -> None:
         address = f"{user.address}:{user.port}" if user.address else "-"
         voice = f" głos: {user.voice_profile}" if user.voice_profile else ""
         network = f" adres sieciowy: {user.network_id or '-'}"
+        dogs = (f" 🐕 psy: {user.alert_distance_m:g} m"
+                if user.dog_flag else "")
         print(f"  {user.id:<16} {user.display_name:<24} "
               f"{user.relation.label_pl:<24} połączenie: {allowed:<3} "
-              f"{address}{voice}{network}")
+              f"{address}{voice}{network}{dogs}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -2761,6 +2905,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--always-on", action="store_true",
                         help="nadawanie PTT włączone od razu po akceptacji "
                              "połączenia")
+    parser.add_argument("--stealth", action="store_true",
+                        help="maskuj adres sieciowy w pakietach pseudonimem "
+                             "wyliczanym z hasła pary (zmienia się co "
+                             "godzinę); odbiorca przyjmuje tylko dokładny "
+                             "pseudonim, losowy MAC jest odrzucany")
     parser.add_argument("--no-stealth", action="store_true",
                         help="ścisła kontrola adresu sieciowego z książki "
                              "adresowej (to jest zachowanie domyślne: pakiet "
@@ -2875,6 +3024,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--set-admin", metavar="ID",
                         help="przekaż administrację użytkownikowi "
                              "(każdy jest fakerootem tylko we własnym systemie)")
+    parser.add_argument("--oznacz", metavar="ID",
+                        help="oznacz użytkownika flagą psów Przypała "
+                             "w swojej książce adresowej")
+    parser.add_argument("--odznacz", metavar="ID",
+                        help="zdejmij flagę psów Przypała z użytkownika")
+    parser.add_argument("--alert-distance", type=float, default=None,
+                        metavar="METRY",
+                        help="dystans powiadomienia Przypała przy "
+                             "--oznacz (domyślnie 250 m)")
     parser.add_argument("--self-network-id",
                         help="adres sieciowy właściciela przy tworzeniu "
                              "nowej książki")
@@ -2927,13 +3085,15 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     managing = bool(args.add_user or args.remove_user or args.set_relation
-                    or args.set_network_id or args.set_admin)
+                    or args.set_network_id or args.set_admin
+                    or args.oznacz or args.odznacz)
     if sum(bool(x) for x in (args.add_user, args.remove_user,
                              args.set_relation, args.set_network_id,
-                             args.set_admin)) > 1:
+                             args.set_admin, args.oznacz,
+                             args.odznacz)) > 1:
         parser.error("wybierz tylko jedną operację: --add-user, "
-                     "--remove-user, --set-relation, --set-network-id "
-                     "albo --set-admin")
+                     "--remove-user, --set-relation, --set-network-id, "
+                     "--set-admin, --oznacz albo --odznacz")
 
     book_path = Path(args.address_book)
     try:
@@ -2988,6 +3148,19 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"Adres sieciowy użytkownika {user.display_name} "
                       f"({user.id}) ustawiony na {user.network_id} "
                       f"w książce użytkownika {book.self_user.id}.")
+            elif args.oznacz:
+                user = book.set_dog_flag(
+                    args.oznacz, True,
+                    alert_distance_m=args.alert_distance)
+                book.save(book_path)
+                print(f"🐕 Oznaczono flagą psów: {user.display_name} "
+                      f"({user.id}), dystans powiadomienia "
+                      f"{user.alert_distance_m:g} m.")
+            elif args.odznacz:
+                user = book.set_dog_flag(args.odznacz, False)
+                book.save(book_path)
+                print(f"Zdjęto flagę psów z użytkownika "
+                      f"{user.display_name} ({user.id}).")
             elif args.set_admin:
                 user = book.set_admin(args.set_admin)
                 book.save(book_path)
@@ -3249,6 +3422,7 @@ def main(argv: list[str] | None = None) -> int:
             spam_limit=args.spam_limit,
             spam_window_seconds=args.spam_window_seconds,
             spam_kick_seconds=args.spam_kick_seconds,
+            stealth=args.stealth and not args.no_stealth,
             transport=args.transport,
             redis_signaling=redis_signaling,
         )

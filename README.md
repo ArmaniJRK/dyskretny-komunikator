@@ -124,6 +124,46 @@ python communicator.py --address-book address_book.json \
 
 Właściciela książki nie da się usunąć ani dodać jako kontaktu.
 
+### Oznaczanie użytkownika: flaga psów Przypała
+
+Właściciel książki może oznaczyć **dowolnego** użytkownika w swojej
+książce adresowej flagą psów Przypała (`dog_flag`) — niezależnie od
+relacji (`friend` / `acquaintance` / `blocked`). Gdy oznaczony zbliży
+się na dystans powiadomienia (domyślnie 250 m), słychać szczekające
+psy z kierunku nadejścia; szczekanie rośnie przy zbliżaniu, można je
+wyciszyć w każdej chwili i ignoruje tryb „nie przeszkadzać” jak
+dzwonek połączenia. Oznaczenie żyje tylko w Twojej książce — obcy nie
+może ingerować w cudzą książkę ani system, a flaga nie zmienia reguły
+połączenia (łączyć się może nadal tylko znajomy).
+
+```bash
+# oznacz użytkownika (dystans domyślnie 250 m) / własny dystans
+python communicator.py --oznacz michal
+python communicator.py --oznacz michal --alert-distance 300
+
+# zdejmij flagę psów
+python communicator.py --odznacz michal
+```
+
+W trybie książki (`ksiazka`) działają komendy `oznacz <id> [dystans]`
+i `odznacz <id>`. Oznaczeni użytkownicy są widoczni na liście
+(`--list-users`) z dopiskiem `🐕 psy: <dystans> m`, a w JSON-ie
+książki zapisują się pola `dog_flag`, `alert_distance_m`
+i `alert_sound`.
+
+### Maskowanie adresu w pakietach (`--stealth`)
+
+Domyślnie pakiet niesie prawdziwy `network_id` z książki, a pakiet
+z innym adresem jest odrzucany. Z flagą `--stealth` prawdziwy adres
+nie wychodzi w pakietach: zamiast niego idzie **pseudonim wyliczony
+z hasła pary** (HMAC z id nadawcy i bieżącej epoki godzinowej, w
+formacie lokalnie administrowanego MAC-a). Obie strony wyliczają ten
+sam pseudonim niezależnie, zmienia się on co godzinę, a odbiorca
+przyjmuje wyłącznie dokładną wyliczoną wartość (epoka bieżąca ±1 na
+granicę godziny). Losowy zamaskowany MAC, który nie wynika z hasła
+pary, jest odrzucany tak samo jak obcy adres — maskowanie nie osłabia
+kontroli adresu i żaden test nie musi być przez nie pomijany.
+
 ## Unikalne ID: adres sieciowy i uprawnienia
 
 Każdy użytkownik ma unikalne ID w postaci adresu sieciowego — adresu MAC
@@ -427,6 +467,21 @@ Biblioteka `voice_clone.py` dodaje domyślny głos każdego użytkownika:
   jako dane biometryczne. Lista: `--list-default-voices`,
   nagranie z CLI: `--record-default-voice`.
 
+### Alternatywa offline: phoonnx
+
+Pakiet **phoonnx** w wersji alfa **13.4.1a1** klonuje mówcę
+z nagrania referencyjnego i działa bez sieci (po pobraniu głosów/modeli),
+więc jest kandydatem na lokalny zamiennik Fish Audio dla domyślnego
+głosu użytkownika. Instalacja wersji alfa:
+
+```bash
+pip install --pre phoonnx
+```
+
+Zasady zgody bez zmian: klonujemy wyłącznie własną próbkę użytkownika,
+nagraną przez niego samego na jego urządzeniu. phoonnx nie jest jeszcze
+podpięty pod komunikator — to notatka do ewentualnej integracji.
+
 ## Antyspam: kick za powtarzanie słowa
 
 Program analizuje napisane słowa z wiadomości `powiedz` (oraz słowa
@@ -500,6 +555,12 @@ zamiast bezpośredniego UDP:
   SOCKS5 do adresu `.onion` znajomego z książki, odbiór nasłuchuje
   na lokalnym porcie TCP usługi onion.
 
+> **Uwaga o Stem:** biblioteka Stem do sterowania Torem jest w większości
+> bez opieki („mostly unmaintained”), a jej najnowsza wersja 1.8.1 wyszła
+> we wrześniu 2022 roku. Przy nowej funkcji sterowania Torem w komunikatorze
+> traktuj więc Stem jako zależność do wymiany, nie fundament. Obecny
+> transport-tor nie używa Stem — łączy się bezpośrednio przez SOCKS5.
+
 ## Sygnalizacja Redis (presence + skrzynka zaproszeń)
 
 `redis_signaling.py` dokłada do komunikatora pomysły z Redisa/PSYNC:
@@ -519,3 +580,40 @@ zamiast bezpośredniego UDP:
 - bez serwera moduł działa na odpowiedniku w pamięci (testy/jeden proces),
 - Redis widzi tylko metadane sygnalizacji; audio i treść dalej szyfruje
   AES-256-GCM, więc najlepiej stawiać własny Redis.
+
+## Notatki technologiczne do rozważenia
+
+### Offline Protocol 0.35 — pozycja bez kolejki
+
+Offline Protocol 0.35 (9 grudnia 2026) wysyła heartbeat lokalizacji
+raz po żywym łączu Bluetooth LE albo Wi-Fi Direct (`ephemeral: true`):
+bez outboxa, ponawiania i kopii u relaya, więc stara pozycja nie zalega
+za nowszą, a bez żywego łącza wysyłka po prostu się nie udaje i nic nie
+czeka w kolejce. Dla komunikatora/Przypała to kandydat na ulotne
+sygnały obecności i pozycji między znajomymi z książki adresowej —
+pozycję nadal udostępnia tylko sam użytkownik, za jego zgodą, i tylko
+znajomym. Nie jest jeszcze podpięty pod komunikator.
+
+### livekit-plugins-moses 0.2.0 — rozpoznawanie mowy po polsku
+
+W livekit-plugins-moses 0.2.0 rozpoznawanie mowy ustawisz na polski
+parametrem `language="pl"`. Krótkie wypowiedzi rozpoznane najpierw jako
+angielskie są wtedy dekodowane ponownie po polsku — przydatne przy
+krótkich komendach głosowych typu „rozlacz”. Uwaga: to usługa hostowana
+(w Niemczech, wymaga klucza API i sieci), w przeciwieństwie do obecnego
+offline'owego Voska (`--asr`); jako alternatywa do rozważenia, nie
+zamiennik z automatu. Nie jest jeszcze podpięty pod komunikator.
+
+### HarmoChrono — izolacja głosu na żywo
+
+Biblioteki `harmochrono` (`pip install harmochrono`) oraz
+`livekit-plugins-harmochrono`: strumieniowy izolator głosu 16/48 kHz
+działający lokalnie na CPU (czysty ONNX, bez PyTorcha i bez chmury),
+tłumiący głosy osób postronnych, pogłos i hałas ulicy przed VAD/STT.
+Dla komunikatora kandydat na czyszczenie dźwięku z mikrofonu przed
+rozpoznawaniem komend i przed nadawaniem PTT. Uwaga: model wybiera mowę
+na pierwszym planie na podstawie wskazówek akustycznych — nie uwierzytelnia
+mówcy i nie gwarantuje, że zachowa konkretny głos, więc weryfikacja
+profilu głosu właściciela nadal jest potrzebna. Kod/wtyczka Apache-2.0,
+wagi modelu CC-BY-NC-SA-4.0 (badania/użytek niekomercyjny). Nie jest
+jeszcze podpięty pod komunikator.

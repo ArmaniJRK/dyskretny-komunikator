@@ -58,7 +58,10 @@
       "id": "spam",
       "port": 5005,
       "relation": "blocked",
-      "network_id": "02:00:00:00:00:05"
+      "network_id": "02:00:00:00:00:05",
+      "dog_flag": true,
+      "alert_distance_m": 250,
+      "alert_sound": "barking_dogs"
     }
   ]
 }

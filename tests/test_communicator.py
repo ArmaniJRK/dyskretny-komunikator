@@ -27,7 +27,9 @@ from communicator import (  # noqa: E402
     auto_login,
     example_address_book,
     generate_auth_token,
+    derive_masked_network_id,
     generate_masked_mac,
+    is_valid_masked_network_id,
     import_contacts,
     is_masked_mac,
     parse_contacts_file,
@@ -667,3 +669,125 @@ class StealthMaskingTests(unittest.TestCase):
 
     def test_masked_mac_changes_each_time(self):
         self.assertNotEqual(generate_masked_mac(), generate_masked_mac())
+
+
+class DogFlagTests(unittest.TestCase):
+    """Flaga psów Przypała w książce adresowej komunikatora."""
+
+    def setUp(self):
+        self.book = example_address_book()
+
+    def test_flag_any_relation(self):
+        # friend, acquaintance i blocked — każdy może dostać flagę psów.
+        for user_id in ("jan", "ewa", "spam"):
+            user = self.book.set_dog_flag(user_id, True)
+            self.assertTrue(user.dog_flag)
+        self.assertEqual(
+            {u.id for u in self.book.dog_flagged_users()},
+            {"jan", "ewa", "spam"})
+        # flaga nie zmienia reguły połączenia
+        self.assertTrue(self.book.can_connect("jan"))
+        self.assertFalse(self.book.can_connect("ewa"))
+        self.assertFalse(self.book.can_connect("spam"))
+
+    def test_flag_distance_and_clear(self):
+        user = self.book.set_dog_flag("ewa", True, alert_distance_m=300)
+        self.assertEqual(user.alert_distance_m, 300)
+        self.assertEqual(user.alert_sound, "barking_dogs")
+        user = self.book.set_dog_flag("ewa", False)
+        self.assertFalse(user.dog_flag)
+        self.assertNotIn("ewa",
+                         {u.id for u in self.book.dog_flagged_users()})
+
+    def test_flag_unknown_user_rejected(self):
+        with self.assertRaises(ValueError):
+            self.book.set_dog_flag("nie-ma-takiego", True)
+
+    def test_flag_persists_in_json(self):
+        self.book.set_dog_flag("ewa", True, alert_distance_m=180)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "book.json"
+            self.book.save(path)
+            loaded = AddressBook.load(path)
+        user = loaded.get("ewa")
+        self.assertTrue(user.dog_flag)
+        self.assertEqual(user.alert_distance_m, 180)
+
+    def test_oznacz_odznacz_commands(self):
+        self.assertEqual(
+            parse_thought_command("oznacz michal"),
+            ParsedCommand("set_dog_flag", target_id="michal"))
+        self.assertEqual(
+            parse_thought_command("oznacz michal 300"),
+            ParsedCommand("set_dog_flag", target_id="michal",
+                          argument="300"))
+        self.assertEqual(
+            parse_thought_command("odznacz michal"),
+            ParsedCommand("clear_dog_flag", target_id="michal"))
+        # komendy psów działają tylko w książce adresowej
+        mode = BookMode()
+        self.assertIsNotNone(mode.blocked_hint("set_dog_flag"))
+        mode.enter()
+        self.assertIsNone(mode.blocked_hint("set_dog_flag"))
+
+
+class DerivedMaskingTests(unittest.TestCase):
+    """Maskowanie pseudonimem z hasła pary: dokładna weryfikacja."""
+
+    def test_both_sides_derive_same_pseudonym(self):
+        masked = derive_masked_network_id(PASSPHRASE, "bakita", epoch=100)
+        self.assertTrue(is_masked_mac(masked))
+        self.assertEqual(
+            masked,
+            derive_masked_network_id(PASSPHRASE, "bakita", epoch=100))
+        # inna epoka / inne hasło / inny nadawca = inny pseudonim
+        self.assertNotEqual(
+            masked,
+            derive_masked_network_id(PASSPHRASE, "bakita", epoch=101))
+        self.assertNotEqual(
+            masked,
+            derive_masked_network_id("inne-haslo", "bakita", epoch=100))
+        self.assertNotEqual(
+            masked,
+            derive_masked_network_id(PASSPHRASE, "jan", epoch=100))
+
+    def test_validity_window_epoch_plus_minus_one(self):
+        now = 100 * 3600 + 60
+        for epoch in (99, 100, 101):
+            masked = derive_masked_network_id(
+                PASSPHRASE, "bakita", epoch=epoch)
+            self.assertTrue(is_valid_masked_network_id(
+                PASSPHRASE, "bakita", masked, now=now))
+        old = derive_masked_network_id(PASSPHRASE, "bakita", epoch=98)
+        self.assertFalse(is_valid_masked_network_id(
+            PASSPHRASE, "bakita", old, now=now))
+        # losowy zamaskowany MAC nie przechodzi weryfikacji
+        self.assertFalse(is_valid_masked_network_id(
+            PASSPHRASE, "bakita", generate_masked_mac(), now=now))
+
+    def test_stealth_accepts_only_derived_pseudonym(self):
+        communicator = Communicator(
+            address_book=example_address_book(),
+            peer_user_id="bakita",
+            listen_port=0,
+            passphrase=PASSPHRASE,
+            stealth=True,
+        )
+        try:
+            masked = derive_masked_network_id(PASSPHRASE, "bakita")
+            self.assertIsNotNone(
+                communicator.authorized_cipher("bakita", masked))
+            # losowy zamaskowany MAC i obcy adres: odrzucone
+            self.assertIsNone(communicator.authorized_cipher(
+                "bakita", generate_masked_mac()))
+            self.assertIsNone(communicator.authorized_cipher(
+                "bakita", "02:00:00:00:00:99"))
+            # prawdziwy adres z książki nadal działa
+            self.assertIsNotNone(communicator.authorized_cipher(
+                "bakita", "02:00:00:00:00:02"))
+            # własny pseudonim nadawcy jest wyliczony, nie losowy
+            self.assertEqual(
+                communicator.masked_network_id,
+                derive_masked_network_id(PASSPHRASE, "armani"))
+        finally:
+            communicator.sock.close()
