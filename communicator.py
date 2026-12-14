@@ -434,7 +434,10 @@ NETWORK_ID_TYPES = ("mac", "ip", "phone", "imsi", "iccid", "imei",
                     # Mindshare CSS dispatch / radio / SIP
                     # (mindshare_dispatch.py)
                     "sip", "p25", "mdc1200", "fleetsync", "nxdn",
-                    "dmr")
+                    "dmr",
+                    # urządzenia IoT właściciela (iot_catalog.py)
+                    "mqtt", "coap", "rtsp", "onvif", "modbus",
+                    "bacnet", "upnp", "telnet")
 
 
 def _luhn_ok(digits: str) -> bool:
@@ -481,6 +484,18 @@ def normalize_network_id(value: str) -> str:
                          mdc1200:1A2B             (ANI MDC1200)
                          fleetsync:100-1234       (flota-jednostka)
                          nxdn:1234 / dmr:2601234  (ID radiowe)
+        IoT (własne)     mqtt:broker.local        (broker MQTT)
+                         coap:czujnik.local       (czujnik CoAP)
+                         rtsp:kamera.local/stream1 (kamera RTSP)
+                         onvif:kamera.local       (kamera ONVIF)
+                         modbus:plc.local/1       (PLC, jednostka 0-247)
+                         bacnet:sterownik.local/1234 (BACnet/IP)
+                         upnp:router.local        (UPnP/SSDP)
+                         telnet:urzadzenie.local  (Telnet)
+                         Katalog typów/protokołów: iot_catalog.py.
+                         Służy identyfikacji własnych urządzeń;
+                         wpis do książki nie daje prawa połączenia
+                         bez oznaczenia friend i akceptacji.
 
     Same cyfry bez prefiksu są odrzucane jako niejednoznaczne (IMSI,
     ICCID i IMEI wyglądają podobnie) — typ trzeba nazwać wprost.
@@ -553,6 +568,9 @@ def _normalize_typed_network_id(kind: str, raw: str,
     from mindshare_dispatch import DISPATCH_ID_TYPES, normalize_dispatch_id
     if kind in DISPATCH_ID_TYPES:
         return normalize_dispatch_id(kind, raw)
+    from iot_catalog import IOT_ID_TYPES, normalize_iot_id
+    if kind in IOT_ID_TYPES:
+        return normalize_iot_id(kind, raw)
     raise ValueError(f"Nieznany typ ID: {kind!r}.")
 
 
@@ -562,7 +580,9 @@ def network_id_type(value: str) -> str:
     for kind in ("phone", "imsi", "iccid", "imei", "msisdn",
                  "satphone", "iridium", "globalstar", "inmarsat",
                  "thuraya", "isn", "esn", "meid",
-                 "sip", "p25", "mdc1200", "fleetsync", "nxdn", "dmr"):
+                 "sip", "p25", "mdc1200", "fleetsync", "nxdn", "dmr",
+                 "mqtt", "coap", "rtsp", "onvif", "modbus",
+                 "bacnet", "upnp", "telnet"):
         if canonical.startswith(kind + ":"):
             return kind
     return "mac" if _MAC_RE.match(canonical) else "ip"

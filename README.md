@@ -229,6 +229,44 @@ P25 CSSI/DFSI, centrala SIP/PBX) podpina się jako backend.
   `p25:1234567` (P25 Unit ID), `mdc1200:1A2B`, `fleetsync:100-1234`,
   `nxdn:1234`, `dmr:2601234`.
 
+### Lista IoT (`iot_catalog.py`)
+
+Katalog typów urządzeń IoT w stylu kategorii/protokołów
+indeksowanych przez Shodan: kamery IP i rejestratory, routery,
+NAS, drukarki, sterowniki PLC i panele SCADA/HMI, automatyka
+budynkowa, brokery MQTT, czujniki, centralki smart home, telefony
+VoIP, odtwarzacze/TV i przełączniki — każdy z typowymi protokołami
+i portami (MQTT 1883/8883, CoAP 5683/UDP, Modbus 502,
+BACnet 47808/UDP, RTSP 554, ONVIF 80 + 3702/UDP, UPnP 1900/UDP,
+Telnet 23, HTTP/HTTPS, SSH, SNMP, SMB, OPC UA, S7, EtherNet/IP,
+DNP3, KNX, IPP itd.).
+
+**Granice:** lista służy identyfikacji **własnych** urządzeń
+właściciela książki i nazywaniu ich w komunikatorze. Nie ma
+integracji z API Shodan, wyszukiwania cudzych urządzeń ani
+skanowania. Zasady bez zmian: wpisanie urządzenia do książki nie
+daje prawa połączenia — łączyć mogą się tylko znajomi
+(`relation="friend"`, `enabled=true`) i tylko po akceptacji.
+
+Identyfikatory własnych urządzeń jako `network_id` (format
+`rodzaj:host[:port][/sciezka]`, domyślny port pomijany,
+poświadczenia `uzytkownik:haslo@host` odrzucane):
+
+```bash
+python communicator.py --set-network-id kamera rtsp:kamera.local/stream1
+python communicator.py --set-network-id kamera onvif:kamera.local
+python communicator.py --set-network-id broker mqtt:broker.local
+python communicator.py --set-network-id czujnik coap:czujnik.local
+python communicator.py --set-network-id plc modbus:plc.local/1
+python communicator.py --set-network-id hvac bacnet:sterownik.local/1234
+python communicator.py --set-network-id router upnp:router.local
+```
+
+W kodzie: `list_iot_device_types()`, `list_iot_protocols()`,
+`protocols_for_port()`, `device_types_for_port()` oraz
+`identify_own_device(open_ports)` — podpowiedź, czym może być
+własne urządzenie po jego otwartych portach (np. z panelu routera).
+
 ```json
 {
   "admin_id": "armani",
