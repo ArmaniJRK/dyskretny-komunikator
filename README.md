@@ -267,6 +267,27 @@ W kodzie: `list_iot_device_types()`, `list_iot_protocols()`,
 `identify_own_device(open_ports)` — podpowiedź, czym może być
 własne urządzenie po jego otwartych portach (np. z panelu routera).
 
+### Obrona własnych urządzeń IoT (`iot_defense.py`)
+
+Moduł czysto obronny, do użycia na **własnych** urządzeniach
+i we własnej sieci:
+
+- `assess_password(hasło)` — ocena siły hasła podanego przez
+  właściciela dla własnego urządzenia: długość, klasy znaków
+  i wykrycie typowych słabych/domyślnych haseł IoT (admin,
+  123456 itd.), z zaleceniami. To nie jest łamanie haseł ani
+  atak słownikowy — hasło jest tylko sprawdzane, czy nie jest
+  znanym złym wyborem, i nigdzie nie jest wysyłane.
+- `audit_own_device(host)` — dla **jednego** adresu IP/hostu
+  własnego urządzenia sprawdza typowe porty IoT z katalogu
+  (tylko TCP connect, krótki timeout, bez prób logowania)
+  i raportuje ryzyka z zaleceniami: wyłącz Telnet/UPnP, zmień
+  domyślne hasło, aktualizuj firmware, segmentuj sieć, wyłącz
+  zdalny dostęp z internetu. Zakresy adresów są odrzucane —
+  audyt dotyczy wyłącznie własnego sprzętu.
+- `security_checklist()` — checklista zabezpieczeń IoT
+  (hasła, firmware, UPnP, segmentacja, Wi-Fi, 2FA, backup).
+
 ```json
 {
   "admin_id": "armani",
