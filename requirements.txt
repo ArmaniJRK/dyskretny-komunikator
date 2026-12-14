@@ -1,3 +1,7 @@
 cryptography>=42
 sounddevice>=0.4.6
 opuslib
+# opcjonalne, do wyboru:
+# vosk                # ASR offline (--asr), model polski osobno
+# livekit-plugins-moses  # ASR Moses po polsku (--asr-engine moses)
+# harmochrono         # izolacja głosu (--voice-isolator)

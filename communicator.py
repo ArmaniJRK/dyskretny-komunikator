@@ -1785,7 +1785,9 @@ class Communicator:
                  spam_kick_seconds: float = SPAM_KICK_SECONDS,
                  stealth: bool = False,
                  transport: str = "udp",
-                 redis_signaling=None) -> None:
+                 redis_signaling=None,
+                 asr_engine: str | None = None,
+                 voice_isolator: bool = False) -> None:
         self.address_book = address_book
         self.address_book_path = address_book_path
         # Egzekwowanie reguły: bez wpisu "znajomy" nie ma połączenia.
@@ -1868,6 +1870,37 @@ class Communicator:
         # jak dotychczas po UDP / transport-tor.
         self.redis_signaling = redis_signaling
         self._redis_warned = False
+        # HarmoChrono: izolacja głosu z mikrofonu przed VAD/STT/PTT
+        # (lokalnie, ONNX; bez pakietu dźwięk przechodzi bez zmian).
+        self.voice_isolator = None
+        if voice_isolator:
+            from harmochrono_isolator import VoiceIsolator
+            self.voice_isolator = VoiceIsolator(
+                sample_rate=self.config.sample_rate)
+            if not self.voice_isolator.available:
+                print("HarmoChrono niedostępne (pip install harmochrono): "
+                      "dźwięk z mikrofonu bez izolacji głosu.")
+        # ASR komend: Vosk offline (domyślnie) albo Moses po polsku
+        # (livekit-plugins-moses, language="pl", usługa hostowana).
+        self.asr_engine = asr_engine
+        self.speech_recognizer = None
+        if asr_engine == "moses":
+            from moses_stt import MosesRecognizer
+            self.speech_recognizer = MosesRecognizer()
+            if not self.speech_recognizer.available:
+                print("Moses niedostępny (pip install "
+                      "livekit-plugins-moses i MOSES_API_KEY): komendy "
+                      "głosowe wyłączone, wpisywane działają dalej.")
+        elif asr_engine == "vosk":
+            from speech_commands import SpeechCommandRecognizer
+            self.speech_recognizer = SpeechCommandRecognizer()
+            if not self.speech_recognizer.available:
+                print("Vosk niedostępny (pip install vosk i model polski "
+                      "w VOSK_MODEL_DIR): komendy głosowe wyłączone.")
+        elif asr_engine is not None:
+            raise ValueError(f"Nieznany silnik ASR: {asr_engine!r} "
+                             "(vosk albo moses).")
+        self.book_mode = BookMode()
         self._tor_sock: socket.socket | None = None
         self._tor_lock = threading.Lock()
         if transport == "tor":
@@ -2435,10 +2468,15 @@ class Communicator:
         def on_input(indata, frames, time_info, status) -> None:
             if status:
                 print(f"\nAudio wejście: {status}", file=sys.stderr)
+            pcm = bytes(indata)
+            # HarmoChrono najpierw: czysty głos właściciela przed
+            # rozpoznawaniem komend, VAD i nadawaniem PTT.
+            if self.voice_isolator is not None:
+                pcm = self.voice_isolator.process(pcm)
+            self._feed_speech(pcm)
             if not self.transmitting.is_set() \
                     or not self.call.audio_allowed:
                 return
-            pcm = bytes(indata)
             if self.config.vad_threshold > 0 and \
                     rms_level(pcm) < self.config.vad_threshold:
                 return
@@ -2569,8 +2607,66 @@ class Communicator:
         except (PermissionError, ValueError) as exc:
             print(exc)
 
+    def _execute_spoken(self, parsed: ParsedCommand) -> None:
+        """Wykonuje komendę rozpoznaną z mowy (Vosk albo Moses)."""
+        command = parsed.command
+        if command == "book":
+            self.book_mode.enter()
+            print("Książka adresowa (komenda głosowa).")
+            print_users(self.address_book)
+            return
+        if command == "exit_book":
+            self.book_mode.exit()
+            return
+        hint = self.book_mode.blocked_hint(command)
+        if hint:
+            print(hint)
+            return
+        if command in ("add_user", "remove_user", "add_network_id",
+                       "set_dog_flag", "clear_dog_flag"):
+            self._book_command(parsed)
+        elif command == "say":
+            self.send_text_message(parsed.text or "")
+        elif command == "record_voice_sample":
+            self.record_default_voice()
+        elif command == "c":
+            if parsed.target_id == USER_NOONE:
+                self.call_noone()
+            elif parsed.target_id == USER_ALL:
+                self.call_all_friends()
+            elif parsed.target_id:
+                try:
+                    self.switch_peer(parsed.target_id)
+                except (PermissionError, RuntimeError, ValueError) as exc:
+                    print(exc)
+                    return
+            self.book_mode.exit()
+            self.initiate_call()
+        elif command == "a":
+            self.accept_call()
+        elif command == "r":
+            self.reject_call()
+        elif command == "e":
+            self.end_call()
+        elif command == "d":
+            self.toggle_dnd()
+
+    def _feed_speech(self, pcm: bytes) -> None:
+        """Ramka mikrofonu -> ASR -> ta sama komenda co wpisywana."""
+        if self.speech_recognizer is None \
+                or not self.speech_recognizer.available:
+            return
+        text = self.speech_recognizer.feed(pcm)
+        if not text:
+            return
+        from speech_commands import dispatch_spoken_command
+        print(f"Rozpoznano mowę: {text!r}")
+        print(dispatch_spoken_command(
+            text, self.address_book.users.values(),
+            self._execute_spoken))
+
     def _control_loop(self) -> None:
-        book_mode = BookMode()
+        book_mode = self.book_mode
         while not self.stop_event.is_set():
             try:
                 raw_command = input()
@@ -2922,6 +3018,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--asr", action="store_true",
                         help="rozpoznawanie mowy komend z mikrofonu "
                              "(Vosk offline, model polski w VOSK_MODEL_DIR)")
+    parser.add_argument("--asr-engine", choices=["vosk", "moses"],
+                        default=None,
+                        help="silnik ASR komend: vosk (offline) albo moses "
+                             "(livekit-plugins-moses, language=pl, usługa "
+                             "hostowana, MOSES_API_KEY); --asr = vosk")
+    parser.add_argument("--voice-isolator", action="store_true",
+                        help="izolacja głosu HarmoChrono z mikrofonu przed "
+                             "VAD/STT/PTT (lokalnie, ONNX; pip install "
+                             "harmochrono)")
     parser.add_argument("--redis-url",
                         help="sygnalizacja Redis: presence z TTL i "
                              "skrzynka zaproszeń z ACK "
@@ -3425,6 +3530,8 @@ def main(argv: list[str] | None = None) -> int:
             stealth=args.stealth and not args.no_stealth,
             transport=args.transport,
             redis_signaling=redis_signaling,
+            asr_engine=args.asr_engine or ("vosk" if args.asr else None),
+            voice_isolator=args.voice_isolator,
         )
     except (PermissionError, ValueError) as exc:
         raise SystemExit(str(exc)) from exc

@@ -581,39 +581,45 @@ zamiast bezpośredniego UDP:
 - Redis widzi tylko metadane sygnalizacji; audio i treść dalej szyfruje
   AES-256-GCM, więc najlepiej stawiać własny Redis.
 
-## Notatki technologiczne do rozważenia
+## Wprowadzone technologie
 
-### Offline Protocol 0.35 — pozycja bez kolejki
+### Offline Protocol 0.35 — pozycja bez kolejki (`offline_heartbeat.py`)
 
-Offline Protocol 0.35 (9 grudnia 2026) wysyła heartbeat lokalizacji
-raz po żywym łączu Bluetooth LE albo Wi-Fi Direct (`ephemeral: true`):
-bez outboxa, ponawiania i kopii u relaya, więc stara pozycja nie zalega
-za nowszą, a bez żywego łącza wysyłka po prostu się nie udaje i nic nie
-czeka w kolejce. Dla komunikatora/Przypała to kandydat na ulotne
-sygnały obecności i pozycji między znajomymi z książki adresowej —
-pozycję nadal udostępnia tylko sam użytkownik, za jego zgodą, i tylko
-znajomym. Nie jest jeszcze podpięty pod komunikator.
+Wprowadzone. Heartbeat lokalizacji jest wysyłany **raz** po żywym łączu
+Bluetooth LE albo Wi-Fi Direct (`ephemeral: true`): bez outboxa,
+ponawiania i kopii u relaya, więc stara pozycja nie zalega za nowszą,
+a bez żywego łącza wysyłka po prostu się nie udaje (`LinkUnavailable`
+po dokładnie jednej próbie) i nic nie czeka w kolejce. Pozycję
+udostępnia tylko sam użytkownik, za jego zgodą (`consent=True`), i tylko
+znajomemu z książki adresowej. Odbiorca przyjmuje heartbeat tylko od
+znajomego, nie zapisuje pozycji (ulotna, świeżość 30 s) i od razu ocenia
+alert Przypała: psy szczekają dla oznaczonego flagą psów od jego
+dystansu powiadomienia do 0 m, głośniej przy zbliżaniu, z kierunku
+nadejścia (panorama stereo); wyciszenie działa zawsze, DND tylko ścisza.
 
-### livekit-plugins-moses 0.2.0 — rozpoznawanie mowy po polsku
+### livekit-plugins-moses 0.2.0 — rozpoznawanie mowy po polsku (`moses_stt.py`)
 
-W livekit-plugins-moses 0.2.0 rozpoznawanie mowy ustawisz na polski
-parametrem `language="pl"`. Krótkie wypowiedzi rozpoznane najpierw jako
-angielskie są wtedy dekodowane ponownie po polsku — przydatne przy
-krótkich komendach głosowych typu „rozlacz”. Uwaga: to usługa hostowana
-(w Niemczech, wymaga klucza API i sieci), w przeciwieństwie do obecnego
-offline'owego Voska (`--asr`); jako alternatywa do rozważenia, nie
-zamiennik z automatu. Nie jest jeszcze podpięty pod komunikator.
+Wprowadzone jako silnik ASR do wyboru: `--asr-engine moses`
+(domyślnie `--asr` = Vosk offline). Rozpoznawanie ustawione na polski
+parametrem `language="pl"`; krótkie wypowiedzi rozpoznane najpierw jako
+angielskie są dekodowane ponownie po polsku — przydatne przy krótkich
+komendach typu „rozlacz”. Rozpoznany tekst trafia do tego samego parsera
+komend co wpisywany i wykonuje się tak samo (ksiazka, polacz, rozlacz,
+oznacz...). Uwaga: to usługa hostowana (w Niemczech, wymaga klucza API
+`MOSES_API_KEY`, pakietu `livekit-plugins-moses` i sieci), w
+przeciwieństwie do offline'owego Voska; bez pakietu/klucza program
+zgłasza niedostępność i działa dalej na komendach wpisywanych.
 
-### HarmoChrono — izolacja głosu na żywo
+### HarmoChrono — izolacja głosu na żywo (`harmochrono_isolator.py`)
 
-Biblioteki `harmochrono` (`pip install harmochrono`) oraz
-`livekit-plugins-harmochrono`: strumieniowy izolator głosu 16/48 kHz
+Wprowadzone: `--voice-isolator`. Strumieniowy izolator głosu 16/48 kHz
 działający lokalnie na CPU (czysty ONNX, bez PyTorcha i bez chmury),
-tłumiący głosy osób postronnych, pogłos i hałas ulicy przed VAD/STT.
-Dla komunikatora kandydat na czyszczenie dźwięku z mikrofonu przed
-rozpoznawaniem komend i przed nadawaniem PTT. Uwaga: model wybiera mowę
-na pierwszym planie na podstawie wskazówek akustycznych — nie uwierzytelnia
-mówcy i nie gwarantuje, że zachowa konkretny głos, więc weryfikacja
-profilu głosu właściciela nadal jest potrzebna. Kod/wtyczka Apache-2.0,
-wagi modelu CC-BY-NC-SA-4.0 (badania/użytek niekomercyjny). Nie jest
-jeszcze podpięty pod komunikator.
+tłumiący głosy osób postronnych, pogłos i hałas ulicy. Czyści dźwięk
+z mikrofonu przed rozpoznawaniem komend (STT), VAD i nadawaniem PTT.
+Instalacja: `pip install harmochrono` (albo wtyczka
+`livekit-plugins-harmochrono`); bez pakietu dźwięk przechodzi bez zmian
+i program o tym informuje. Uwaga: model wybiera mowę na pierwszym
+planie na podstawie wskazówek akustycznych — nie uwierzytelnia mówcy
+i nie gwarantuje, że zachowa konkretny głos, więc weryfikacja profilu
+głosu właściciela nadal jest potrzebna. Kod/wtyczka Apache-2.0, wagi
+modelu CC-BY-NC-SA-4.0 (badania/użytek niekomercyjny).
