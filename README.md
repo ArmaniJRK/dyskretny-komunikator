@@ -207,6 +207,28 @@ ok. 0,5 s w obie strony, LEO znacznie mniej) i niskiej przepustowości
 głosu satelitarnego — sens ma sygnalizacja/heartbeat i mocno
 skompresowany głos (Opus), nie surowe PCM.
 
+### Mindshare CSS — dispatch VoIP/radiowy offline (`mindshare_dispatch.py`)
+
+Wzorzec: CSS-Mindshare (css-mindshare.com) — rozproszona konsola
+dyspozytorska VoIP/P25. Tu jako tryb **offline**: czysta logika
+konsoli bez serwera i sieci; sprzęt radiowy (interfejs MRI, radio
+P25 CSSI/DFSI, centrala SIP/PBX) podpina się jako backend.
+
+- Kanały/linie: **Select/Unselect/Mute**, PTT globalny (wszystkie
+  wybrane kanały = simulcast) i PTT per linia, tony alarmowe.
+- **Cross-Patch**: audio z jednego kanału idzie też na drugi.
+- **ANI** (MDC1200, Fleetsync, P25, NXDN, DMR) i dekodowanie
+  **Emergency** — przyjmowane tylko od znajomych z książki; obce ANI,
+  także alarmowe, jest odrzucane. Kanał może zawierać tylko
+  znajomych — dispatch nie omija zgody ani reguły friend-only.
+- **Instant Recall**: bufor ostatnich 60 s audio kanałów.
+- **Voter**: wybór odbiornika/site o najsilniejszym sygnale,
+  uszkodzone site'y pomijane.
+- Identyfikatory jako `network_id`: `sip:uzytkownik@domena`
+  (telefonia SIP/PBX, goły `uzytkownik@domena` też działa),
+  `p25:1234567` (P25 Unit ID), `mdc1200:1A2B`, `fleetsync:100-1234`,
+  `nxdn:1234`, `dmr:2601234`.
+
 ```json
 {
   "admin_id": "armani",

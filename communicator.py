@@ -430,7 +430,11 @@ NETWORK_ID_TYPES = ("mac", "ip", "phone", "imsi", "iccid", "imei",
                     "msisdn",
                     # telefonia satelitarna (sat_telephony.py)
                     "satphone", "iridium", "globalstar", "inmarsat",
-                    "thuraya", "isn", "esn", "meid")
+                    "thuraya", "isn", "esn", "meid",
+                    # Mindshare CSS dispatch / radio / SIP
+                    # (mindshare_dispatch.py)
+                    "sip", "p25", "mdc1200", "fleetsync", "nxdn",
+                    "dmr")
 
 
 def _luhn_ok(digits: str) -> bool:
@@ -472,6 +476,11 @@ def normalize_network_id(value: str) -> str:
                          inmarsat:+870... / thuraya:+88216...
                          isn:... (Inmarsat Serial Number)
                          esn:A1B2C3D4 / meid:A1000012345678 (hex)
+        dispatch/radio   sip:armani@pbx.local     (telefonia SIP/PBX)
+                         p25:1234567              (P25 Unit ID)
+                         mdc1200:1A2B             (ANI MDC1200)
+                         fleetsync:100-1234       (flota-jednostka)
+                         nxdn:1234 / dmr:2601234  (ID radiowe)
 
     Same cyfry bez prefiksu są odrzucane jako niejednoznaczne (IMSI,
     ICCID i IMEI wyglądają podobnie) — typ trzeba nazwać wprost.
@@ -494,6 +503,9 @@ def normalize_network_id(value: str) -> str:
         if detect_satellite_network(value):
             return "satphone:" + _normalize_phone(value)
         return "phone:" + _normalize_phone(value)
+    if "@" in value:  # goły adres SIP: uzytkownik@domena
+        from mindshare_dispatch import normalize_dispatch_id
+        return normalize_dispatch_id("sip", value)
     try:
         return ipaddress.ip_address(value).compressed
     except ValueError:
@@ -538,6 +550,9 @@ def _normalize_typed_network_id(kind: str, raw: str,
     from sat_telephony import SATELLITE_ID_TYPES, normalize_satellite_id
     if kind in SATELLITE_ID_TYPES:
         return normalize_satellite_id(kind, raw)
+    from mindshare_dispatch import DISPATCH_ID_TYPES, normalize_dispatch_id
+    if kind in DISPATCH_ID_TYPES:
+        return normalize_dispatch_id(kind, raw)
     raise ValueError(f"Nieznany typ ID: {kind!r}.")
 
 
@@ -546,7 +561,8 @@ def network_id_type(value: str) -> str:
     canonical = normalize_network_id(value)
     for kind in ("phone", "imsi", "iccid", "imei", "msisdn",
                  "satphone", "iridium", "globalstar", "inmarsat",
-                 "thuraya", "isn", "esn", "meid"):
+                 "thuraya", "isn", "esn", "meid",
+                 "sip", "p25", "mdc1200", "fleetsync", "nxdn", "dmr"):
         if canonical.startswith(kind + ":"):
             return kind
     return "mac" if _MAC_RE.match(canonical) else "ip"
