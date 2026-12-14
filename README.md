@@ -166,8 +166,27 @@ kontroli adresu i żaden test nie musi być przez nie pomijany.
 
 ## Unikalne ID: adres sieciowy i uprawnienia
 
-Każdy użytkownik ma unikalne ID w postaci adresu sieciowego — adresu MAC
-chipa albo stałego adresu IP — zapisane jako `network_id`:
+Każdy użytkownik ma unikalne ID zapisane jako `network_id`. Jako ID
+można wprowadzić: adres MAC chipa, stały adres IP, numer telefonu oraz
+dane komórkowe — IMSI, ICCID, IMEI i MSISDN:
+
+```bash
+python communicator.py --set-network-id bakita AA:BB:CC:DD:EE:FF
+python communicator.py --set-network-id bakita 192.168.1.20
+python communicator.py --set-network-id bakita phone:+48600100200
+python communicator.py --set-network-id bakita imsi:260010123456789
+python communicator.py --set-network-id bakita iccid:8948001234567890120
+python communicator.py --set-network-id bakita imei:356938035643809
+python communicator.py --set-network-id bakita msisdn:+48600100200
+```
+
+W książce działa tak samo: `dodaj adres bakita imei:...`. Same cyfry bez
+prefiksu są odrzucane jako niejednoznaczne (IMSI/ICCID/IMEI wyglądają
+podobnie), ICCID i IMEI muszą mieć poprawną cyfrę kontrolną Luhn,
+a telefon/MSISDN format E.164 (polski numer 9-cyfrowy dostaje +48).
+Uwaga: IMSI/ICCID/IMEI/MSISDN to wrażliwe identyfikatory — trzymaj je
+tylko we własnej książce, a z `--stealth` prawdziwe ID nie wychodzi
+w pakietach (idzie pseudonim z hasła pary).
 
 ```json
 {

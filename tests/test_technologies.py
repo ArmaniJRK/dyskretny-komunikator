@@ -181,3 +181,56 @@ class HarmoChronoTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NetworkIdTypesTests(unittest.TestCase):
+    """ID użytkownika: MAC, IP, telefon, IMSI, ICCID, IMEI, MSISDN."""
+
+    def test_all_id_types_accepted_and_typed(self):
+        from communicator import network_id_type, normalize_network_id
+        cases = {
+            "aa-bb-cc-dd-ee-ff": ("AA:BB:CC:DD:EE:FF", "mac"),
+            "192.168.1.20": ("192.168.1.20", "ip"),
+            "+48 600 100 200": ("phone:+48600100200", "phone"),
+            "phone:600100200": ("phone:+48600100200", "phone"),
+            "imsi:260010123456789": ("imsi:260010123456789", "imsi"),
+            "iccid:8948001234567890120": ("iccid:8948001234567890120",
+                                          "iccid"),
+            "imei:356938035643809": ("imei:356938035643809", "imei"),
+            "msisdn:+48600100200": ("msisdn:+48600100200", "msisdn"),
+        }
+        for raw, (canonical, kind) in cases.items():
+            self.assertEqual(normalize_network_id(raw), canonical)
+            self.assertEqual(network_id_type(raw), kind)
+
+    def test_bare_digits_ambiguous_rejected(self):
+        from communicator import normalize_network_id
+        with self.assertRaises(ValueError):
+            normalize_network_id("356938035643809")  # IMEI czy IMSI?
+
+    def test_bad_check_digits_rejected(self):
+        from communicator import normalize_network_id
+        with self.assertRaises(ValueError):
+            normalize_network_id("imei:356938035643800")
+        with self.assertRaises(ValueError):
+            normalize_network_id("iccid:8948001234567890123")
+        with self.assertRaises(ValueError):
+            normalize_network_id("imsi:12345")
+        with self.assertRaises(ValueError):
+            normalize_network_id("phone:+0123")
+
+    def test_cellular_id_in_address_book_and_packet_check(self):
+        from communicator import Communicator
+        book = example_address_book()
+        user = book.set_network_id("bakita", "imei:356938035643809")
+        self.assertEqual(user.network_id, "imei:356938035643809")
+        communicator = Communicator(
+            address_book=book, peer_user_id="bakita",
+            listen_port=0, passphrase="haslo-testowe-123")
+        try:
+            self.assertIsNotNone(communicator.authorized_cipher(
+                "bakita", "imei:356938035643809"))
+            self.assertIsNone(communicator.authorized_cipher(
+                "bakita", "imsi:260010123456789"))
+        finally:
+            communicator.sock.close()

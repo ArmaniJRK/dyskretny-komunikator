@@ -34,7 +34,7 @@ Tor audio:
 Sterowanie w terminalu (litera albo krótka komenda-alias + Enter):
     ksiazka           wejdź do książki adresowej (przed połączeniem)
     w książce: polacz <id> | dodaj <id> | usun <id> |
-               dodaj adres <id> <MAC/IP> | wyjdz
+               dodaj adres <id> <ID: MAC/IP/phone:/imsi:/iccid:/imei:/msisdn:> | wyjdz
     a / odbierz       akceptuj połączenie przychodzące
     r / odrzuć        odrzuć połączenie przychodzące
     e / rozlacz       zakończ połączenie (działa w każdym stanie)
@@ -258,7 +258,7 @@ def command_help_text() -> str:
     lines.append("  ksiazka                   wejdź do książki adresowej "
                  "(przed połączeniem)")
     lines.append("  w książce: polacz <id> | dodaj <id> [nazwa] [znajomy] |")
-    lines.append("             usun <id> | dodaj adres <id> <MAC/IP> | wyjdz")
+    lines.append("             usun <id> | dodaj adres <id> <ID: MAC/IP/phone:/imsi:/iccid:/imei:/msisdn:> | wyjdz")
     lines.append("             oznacz <id> [dystans_m]  flaga psów Przypała")
     lines.append("             odznacz <id>             zdejmij flagę psów")
     return "\n".join(lines)
@@ -426,21 +426,114 @@ class BookMode:
 _MAC_RE = re.compile(r"^(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$")
 
 
+NETWORK_ID_TYPES = ("mac", "ip", "phone", "imsi", "iccid", "imei",
+                    "msisdn")
+
+
+def _luhn_ok(digits: str) -> bool:
+    total = 0
+    for index, char in enumerate(reversed(digits)):
+        digit = int(char)
+        if index % 2 == 1:
+            digit *= 2
+            if digit > 9:
+                digit -= 9
+        total += digit
+    return total % 10 == 0
+
+
+def _normalize_phone(value: str) -> str:
+    """Numer telefonu / MSISDN w postaci E.164, np. +48600100200."""
+    digits = re.sub(r"[\s\-()]", "", value.strip())
+    if re.fullmatch(r"\d{9}", digits):
+        digits = "+48" + digits  # polski numer bez kierunkowego
+    if not re.fullmatch(r"\+[1-9]\d{6,14}", digits):
+        raise ValueError(
+            f"Nieprawidłowy numer telefonu/MSISDN: {value!r}. "
+            "Podaj format E.164, np. +48600100200.")
+    return digits
+
+
 def normalize_network_id(value: str) -> str:
     """
-    Unikalne ID użytkownika w postaci adresu sieciowego:
-    adres MAC chipa (AA:BB:CC:DD:EE:FF) albo stały adres IP (v4/v6).
-    Zwraca postać kanoniczną; nieprawidłowy adres zgłasza ValueError.
+    Unikalne ID użytkownika. Dozwolone postaci:
+        MAC chipa        AA:BB:CC:DD:EE:FF        (albo mac:AA:...)
+        stały adres IP   192.168.1.20 / IPv6      (albo ip:...)
+        numer telefonu   phone:+48600100200       (albo samo +48...)
+        dane komórkowe   imsi:260010123456789     (14-15 cyfr)
+                         iccid:8948001234567890123 (19-20 cyfr, Luhn)
+                         imei:356938035643809      (15 cyfr, Luhn)
+                         msisdn:+48600100200       (E.164)
+
+    Same cyfry bez prefiksu są odrzucane jako niejednoznaczne (IMSI,
+    ICCID i IMEI wyglądają podobnie) — typ trzeba nazwać wprost.
+    Zwraca postać kanoniczną; nieprawidłowe ID zgłasza ValueError.
+    Uwaga: IMSI/ICCID/IMEI/MSISDN to wrażliwe identyfikatory — trzymaj
+    je tylko we własnej książce i rozważ --stealth, żeby prawdziwe ID
+    nie wychodziło w pakietach.
     """
     value = value.strip()
+    lowered = value.lower()
+    for kind in NETWORK_ID_TYPES:
+        for separator in (":", "="):
+            if lowered.startswith(kind + separator):
+                raw = value[len(kind) + 1:].strip()
+                return _normalize_typed_network_id(kind, raw, value)
     if _MAC_RE.match(value):
         return value.replace("-", ":").upper()
+    if value.startswith("+"):
+        return "phone:" + _normalize_phone(value)
     try:
         return ipaddress.ip_address(value).compressed
     except ValueError:
         raise ValueError(
-            f"Nieprawidłowy adres sieciowy: {value!r}. Podaj adres MAC "
-            "(AA:BB:CC:DD:EE:FF) albo stały adres IP.") from None
+            f"Nieprawidłowe ID użytkownika: {value!r}. Podaj adres MAC "
+            "(AA:BB:CC:DD:EE:FF), stały adres IP, numer telefonu "
+            "(phone:+48...), albo dane komórkowe z prefiksem: "
+            "imsi:/iccid:/imei:/msisdn:.") from None
+
+
+def _normalize_typed_network_id(kind: str, raw: str,
+                                original: str) -> str:
+    if kind == "mac":
+        if not _MAC_RE.match(raw):
+            raise ValueError(f"Nieprawidłowy adres MAC: {original!r}.")
+        return raw.replace("-", ":").upper()
+    if kind == "ip":
+        try:
+            return ipaddress.ip_address(raw).compressed
+        except ValueError:
+            raise ValueError(
+                f"Nieprawidłowy adres IP: {original!r}.") from None
+    if kind in ("phone", "msisdn"):
+        return f"{kind}:{_normalize_phone(raw)}"
+    digits = re.sub(r"[\s\-]", "", raw)
+    if kind == "imsi":
+        if not re.fullmatch(r"\d{14,15}", digits):
+            raise ValueError(
+                f"IMSI ma 14-15 cyfr: {original!r}.")
+        return f"imsi:{digits}"
+    if kind == "iccid":
+        if not re.fullmatch(r"\d{19,20}", digits) or not _luhn_ok(digits):
+            raise ValueError(
+                f"ICCID ma 19-20 cyfr i cyfrę kontrolną Luhn: "
+                f"{original!r}.")
+        return f"iccid:{digits}"
+    if kind == "imei":
+        if not re.fullmatch(r"\d{15}", digits) or not _luhn_ok(digits):
+            raise ValueError(
+                f"IMEI ma 15 cyfr i cyfrę kontrolną Luhn: {original!r}.")
+        return f"imei:{digits}"
+    raise ValueError(f"Nieznany typ ID: {kind!r}.")
+
+
+def network_id_type(value: str) -> str:
+    """Typ ID użytkownika: mac/ip/phone/imsi/iccid/imei/msisdn."""
+    canonical = normalize_network_id(value)
+    for kind in ("phone", "imsi", "iccid", "imei", "msisdn"):
+        if canonical.startswith(kind + ":"):
+            return kind
+    return "mac" if _MAC_RE.match(canonical) else "ip"
 
 
 def generate_masked_mac() -> str:
@@ -565,7 +658,7 @@ class UserProfile:
     enabled: bool = True
     passphrase_env: str | None = None
     voice_profile: str | None = None  # np. "adam.voice" (profil domyślny)
-    network_id: str | None = None     # MAC chipa albo stały adres IP
+    network_id: str | None = None     # MAC/IP/telefon/IMSI/ICCID/IMEI/MSISDN
     phone: str | None = None          # numer telefonu z kontaktów
     source: str | None = None         # skąd kontakt: phone/messenger/whatsapp/signal/telegram
     permissions: tuple[str, ...] = ()
@@ -2576,7 +2669,7 @@ class Communicator:
                 self._save_book()
                 print(f"Dodano użytkownika {user.display_name} ({user.id}), "
                       f"relacja: {user.relation.label_pl}. Adres sieciowy "
-                      f"dodasz komendą: dodaj adres {user.id} <MAC/IP>")
+                      f"dodasz komendą: dodaj adres {user.id} <ID: MAC/IP/phone:/imsi:/iccid:/imei:/msisdn:>")
             elif parsed.command == "remove_user":
                 user = self.address_book.remove_user(parsed.target_id or "")
                 self._save_book()
@@ -2686,7 +2779,7 @@ class Communicator:
                 book_mode.enter()
                 print("Książka adresowa. Dostępne komendy: polacz <id>, "
                       "dodaj <id> [nazwa] [znajomy], usun <id>, "
-                      "dodaj adres <id> <MAC/IP>, oznacz <id> [dystans], "
+                      "dodaj adres <id> <ID: MAC/IP/phone:/imsi:/iccid:/imei:/msisdn:>, oznacz <id> [dystans], "
                       "odznacz <id>. Wyjście: wyjdz")
                 print_users(self.address_book)
                 continue
@@ -3121,7 +3214,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="próg zgodności głosu przy --verify-voice")
     parser.add_argument("--network-id",
                         help="unikalny adres sieciowy dodawanego "
-                             "użytkownika: MAC chipa albo stały IP")
+                             "użytkownika: MAC, IP, phone:+48..., imsi:, iccid:, "
+                             "imei: albo msisdn:+48...")
     parser.add_argument("--set-network-id", nargs=2,
                         metavar=("ID", "ADRES"),
                         help="ustaw/zmień adres sieciowy użytkownika "
