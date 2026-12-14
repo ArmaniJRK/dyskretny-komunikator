@@ -427,7 +427,10 @@ _MAC_RE = re.compile(r"^(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$")
 
 
 NETWORK_ID_TYPES = ("mac", "ip", "phone", "imsi", "iccid", "imei",
-                    "msisdn")
+                    "msisdn",
+                    # telefonia satelitarna (sat_telephony.py)
+                    "satphone", "iridium", "globalstar", "inmarsat",
+                    "thuraya", "isn", "esn", "meid")
 
 
 def _luhn_ok(digits: str) -> bool:
@@ -464,6 +467,11 @@ def normalize_network_id(value: str) -> str:
                          iccid:8948001234567890123 (19-20 cyfr, Luhn)
                          imei:356938035643809      (15 cyfr, Luhn)
                          msisdn:+48600100200       (E.164)
+        satelitarne      satphone:+881612345678    (dowolna sieć sat.)
+                         iridium:+8816... / globalstar:+8818...
+                         inmarsat:+870... / thuraya:+88216...
+                         isn:... (Inmarsat Serial Number)
+                         esn:A1B2C3D4 / meid:A1000012345678 (hex)
 
     Same cyfry bez prefiksu są odrzucane jako niejednoznaczne (IMSI,
     ICCID i IMEI wyglądają podobnie) — typ trzeba nazwać wprost.
@@ -482,6 +490,9 @@ def normalize_network_id(value: str) -> str:
     if _MAC_RE.match(value):
         return value.replace("-", ":").upper()
     if value.startswith("+"):
+        from sat_telephony import detect_satellite_network
+        if detect_satellite_network(value):
+            return "satphone:" + _normalize_phone(value)
         return "phone:" + _normalize_phone(value)
     try:
         return ipaddress.ip_address(value).compressed
@@ -524,13 +535,18 @@ def _normalize_typed_network_id(kind: str, raw: str,
             raise ValueError(
                 f"IMEI ma 15 cyfr i cyfrę kontrolną Luhn: {original!r}.")
         return f"imei:{digits}"
+    from sat_telephony import SATELLITE_ID_TYPES, normalize_satellite_id
+    if kind in SATELLITE_ID_TYPES:
+        return normalize_satellite_id(kind, raw)
     raise ValueError(f"Nieznany typ ID: {kind!r}.")
 
 
 def network_id_type(value: str) -> str:
     """Typ ID użytkownika: mac/ip/phone/imsi/iccid/imei/msisdn."""
     canonical = normalize_network_id(value)
-    for kind in ("phone", "imsi", "iccid", "imei", "msisdn"):
+    for kind in ("phone", "imsi", "iccid", "imei", "msisdn",
+                 "satphone", "iridium", "globalstar", "inmarsat",
+                 "thuraya", "isn", "esn", "meid"):
         if canonical.startswith(kind + ":"):
             return kind
     return "mac" if _MAC_RE.match(canonical) else "ip"

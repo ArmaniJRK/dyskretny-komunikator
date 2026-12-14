@@ -234,3 +234,66 @@ class NetworkIdTypesTests(unittest.TestCase):
                 "bakita", "imsi:260010123456789"))
         finally:
             communicator.sock.close()
+
+
+class SatelliteTelephonyTests(unittest.TestCase):
+    """Telefonia satelitarna: sieci, identyfikatory, łącze."""
+
+    def test_satellite_id_types(self):
+        from communicator import network_id_type, normalize_network_id
+        cases = {
+            "iridium:+881612345678": "iridium",
+            "globalstar:+881812345678": "globalstar",
+            "inmarsat:+870123456789": "inmarsat",
+            "thuraya:+882161234567": "thuraya",
+            "satphone:+881712345678": "satphone",
+            "+881612345678": "satphone",
+            "isn:123456789": "isn",
+            "esn:a1b2c3d4": "esn",
+            "meid:a1000012345678": "meid",
+        }
+        for raw, kind in cases.items():
+            self.assertEqual(network_id_type(raw), kind, raw)
+        self.assertEqual(normalize_network_id("esn:a1b2c3d4"),
+                         "esn:A1B2C3D4")
+        self.assertEqual(normalize_network_id("+881612345678"),
+                         "satphone:+881612345678")
+
+    def test_wrong_network_and_bad_ids_rejected(self):
+        from communicator import normalize_network_id
+        with self.assertRaises(ValueError):
+            normalize_network_id("iridium:+870123456789")  # to Inmarsat
+        with self.assertRaises(ValueError):
+            normalize_network_id("satphone:+48600100200")  # nie satelita
+        with self.assertRaises(ValueError):
+            normalize_network_id("esn:XYZ")
+        with self.assertRaises(ValueError):
+            normalize_network_id("meid:A10000")
+
+    def test_detect_network(self):
+        from sat_telephony import detect_satellite_network
+        self.assertEqual(detect_satellite_network("+881612345678"),
+                         "iridium")
+        self.assertEqual(detect_satellite_network("+870123456789"),
+                         "inmarsat")
+        self.assertEqual(detect_satellite_network("+882161234567"),
+                         "thuraya")
+        self.assertIsNone(detect_satellite_network("+48600100200"))
+
+    def test_satellite_link_heartbeat_once(self):
+        from offline_heartbeat import LinkUnavailable
+        from sat_telephony import SatelliteLink
+        book = example_address_book()
+        sent = []
+        link = SatelliteLink("iridium", sent.append)
+        self.assertEqual(link.kind, "satellite-iridium")
+        self.assertEqual(link.typical_latency_ms, 50)
+        send_heartbeat_once(book, "bakita", HOME, link, consent=True)
+        self.assertEqual(len(sent), 1)
+        dead = SatelliteLink("inmarsat")
+        self.assertEqual(dead.typical_latency_ms, 500)
+        with self.assertRaises(LinkUnavailable):
+            send_heartbeat_once(book, "bakita", HOME, dead, consent=True)
+        self.assertEqual(dead.attempts, 1)
+        with self.assertRaises(ValueError):
+            SatelliteLink("starlink-nie-ma")

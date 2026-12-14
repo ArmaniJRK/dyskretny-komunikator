@@ -188,6 +188,25 @@ Uwaga: IMSI/ICCID/IMEI/MSISDN to wrażliwe identyfikatory — trzymaj je
 tylko we własnej książce, a z `--stealth` prawdziwe ID nie wychodzi
 w pakietach (idzie pseudonim z hasła pary).
 
+### Telefonia satelitarna (`sat_telephony.py`)
+
+Obsługiwane sieci i ich zakresy numerów: **Iridium** +8816/+8817
+(globalny, LEO), **Globalstar** +8818/+8819 (LEO), **Inmarsat** +870
+(GEO, bez biegunów), **Thuraya** +88216 (GEO, Europa/Afryka/Azja/
+Australia). Jako ID użytkownika można wprowadzić numer satelitarny
+(`satphone:+8816...` albo z nazwą sieci: `iridium:`, `globalstar:`,
+`inmarsat:`, `thuraya:` — numer z innej sieci jest odrzucany) oraz
+identyfikatory terminali: `isn:` (Inmarsat Serial Number), `esn:`
+(8 znaków hex) i `meid:` (14 znaków hex). Terminale satelitarne mają
+też zwykłe IMEI/IMSI/ICCID/MSISDN, obsługiwane jak wyżej.
+
+`SatelliteLink` jest żywym łączem do heartbeata Offline Protocol 0.35:
+jedna próba wysyłki, bez kolejki i ponawiania, backend modemu (np.
+komendy AT) wstrzykiwany z zewnątrz. Pamiętaj o opóźnieniach (GEO
+ok. 0,5 s w obie strony, LEO znacznie mniej) i niskiej przepustowości
+głosu satelitarnego — sens ma sygnalizacja/heartbeat i mocno
+skompresowany głos (Opus), nie surowe PCM.
+
 ```json
 {
   "admin_id": "armani",
