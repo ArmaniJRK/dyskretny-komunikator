@@ -118,7 +118,8 @@ KIND_CONTROL = 1
 # Tylko komunikaty połączenia i wiadomości. Żadnych zdalnych komend
 # ustawień: obcy nie ingeruje w cudzą książkę ani system.
 CONTROL_TYPES = {"invite", "ringing", "accept", "reject", "busy", "end",
-                 "message"}
+                 "message", "text", "text_ack"}
+MAX_TEXT_MESSAGE_CHARS = 1000
 SAMPLE_RATE = 16_000     # Hz; dla mowy to rozsądny kompromis
 CHANNELS = 1             # mono
 FRAME_MS = 20            # jedna ramka co 20 ms
@@ -253,6 +254,9 @@ def command_help_text() -> str:
                  "z kimkolwiek")
     lines.append("  powiedz <tekst>           wyślij tekst, rozmówca "
                  "usłyszy go Twoim domyślnym głosem")
+    lines.append("  wiadomosc <tekst>         wiadomość tekstowa do "
+                 "wybranego znajomego (też: napisz <tekst>,")
+    lines.append("                            wiadomosc do <znajomy> <tekst>)")
     lines.append("  nagraj probke glosu       jednorazowe nagranie "
                  "domyślnego głosu (bez możliwości zmiany)")
     lines.append("  ksiazka                   wejdź do książki adresowej "
@@ -298,9 +302,32 @@ def parse_thought_command(text: str, users=()) -> ParsedCommand | None:
             or normalized == ["nagrajprobkeglosu"]:
         return ParsedCommand("record_voice_sample")
 
-    if normalized[0] in ("powiedz", "mysl", "napisz"):
+    if normalized[0] in ("powiedz", "mysl"):
         message = " ".join(tokens[1:]).strip()
         return ParsedCommand("say", text=message) if message else None
+
+    if normalized[0] in ("wiadomosc", "napisz", "sms"):
+        rest = tokens[1:]
+        rest_norm = normalized[1:]
+        target_id = None
+        # "wiadomosc do bakita cześć" — cel opcjonalny; bez niego
+        # wiadomość idzie do aktualnie wybranego znajomego.
+        if len(rest) >= 3 and rest_norm[0] == "do":
+            wanted = rest_norm[1]
+            for user in users:
+                uid = getattr(user, "id", str(user))
+                display = getattr(user, "display_name", "")
+                if wanted in (normalize_command(uid),
+                              normalize_command(display.split()[0])
+                              if display else ""):
+                    target_id = uid
+                    break
+            else:
+                target_id = wanted
+            rest = rest[2:]
+        message = " ".join(rest).strip()
+        return (ParsedCommand("text", target_id=target_id, text=message)
+                if message else None)
 
     # Komendy książki adresowej. Formy z "=" działają tak samo:
     # add_user=zofia, remove_user=zofia, add_USER_network_id=zofia=MAC.
@@ -2046,6 +2073,12 @@ class Communicator:
             raise ValueError(f"Nieznany silnik ASR: {asr_engine!r} "
                              "(vosk albo moses).")
         self.book_mode = BookMode()
+        # Historia wiadomości tekstowych tej sesji (tylko w pamięci):
+        # dict z id, from/to, text, ts, direction, status
+        # (wyslana/dostarczona/odebrana).
+        self.text_messages: list[dict] = []
+        self._text_lock = threading.Lock()
+        self._seen_text_ids: set[str] = set()
         self._tor_sock: socket.socket | None = None
         self._tor_lock = threading.Lock()
         if transport == "tor":
@@ -2128,7 +2161,8 @@ class Communicator:
 
     def _send_control(self, message_type: str, call_id: str,
                       text: str | None = None,
-                      voice: bool = False) -> None:
+                      voice: bool = False,
+                      msg_id: str | None = None) -> None:
         message = {
             "type": message_type,
             "call_id": call_id,
@@ -2140,6 +2174,8 @@ class Communicator:
             message["text"] = text
         if voice:
             message["voice"] = True
+        if msg_id is not None:
+            message["msg_id"] = msg_id
         with self._control_lock:
             packet = self.cipher.encrypt_control(
                 self._control_sequence, message)
@@ -2259,6 +2295,51 @@ class Communicator:
         print(f"Domyślny głos zapisany raz na zawsze "
               f"({voice.duration_seconds:.1f} s). Tym głosem będziesz "
               "mówić domyślnie; zmiany nie ma.")
+
+    def send_chat_message(self, text: str) -> dict:
+        """Wiadomość tekstowa do wybranego znajomego przez ten sam
+        szyfrowany kanał kontrolny. Nie wymaga połączenia głosowego
+        i go nie otwiera: audio dalej tylko po akceptacji. Nadawca
+        musi być friend+enabled (konstruktor/switch_peer), obcy nie
+        może pisać. Zwraca wpis historii; status zmieni się na
+        "dostarczona" po text_ack od znajomego."""
+        text = (text or "").strip()
+        if not text:
+            raise ValueError("Pusta wiadomość.")
+        if len(text) > MAX_TEXT_MESSAGE_CHARS:
+            raise ValueError(
+                f"Wiadomość za długa (maks. {MAX_TEXT_MESSAGE_CHARS} "
+                "znaków).")
+        if not self.address_book.can_connect(self.peer_user.id):
+            raise PermissionError(
+                f"Brak połączenia z {self.peer_user.id}: wiadomość "
+                "tylko do aktywnego znajomego z książki.")
+        me = self.address_book.self_user
+        own = self.spam_guard.feed(me.id, text)
+        if own.is_spam:
+            raise PermissionError(
+                f"Antyspam: słowo {own.word!r} powtórzone "
+                f"{own.count} razy. Wiadomość zablokowana.")
+        entry = {
+            "id": os.urandom(8).hex(),
+            "from": me.id, "to": self.peer_user.id,
+            "from_name": me.display_name,
+            "to_name": self.peer_user.display_name,
+            "text": text, "ts": int(time.time() * 1000),
+            "direction": "out", "status": "wyslana",
+        }
+        with self._text_lock:
+            self.text_messages.append(entry)
+            self._seen_text_ids.add(entry["id"])
+        self._send_control("text", self.call.call_id or "",
+                           text=text, msg_id=entry["id"])
+        print(f"Ty (wiadomość do {self.peer_user.display_name}): "
+              f"{text}")
+        return dict(entry)
+
+    def chat_history(self) -> list[dict]:
+        with self._text_lock:
+            return [dict(m) for m in self.text_messages]
 
     def send_text_message(self, text: str) -> None:
         """
@@ -2381,6 +2462,46 @@ class Communicator:
             if self.call.on_accept(call_id):
                 print(f"\n{self.peer_user.display_name} zaakceptował(a) "
                       "połączenie. Enter = nadawanie PTT, e = zakończ.")
+        elif message_type == "text":
+            # Wiadomość tekstowa: tylko wybrany znajomy (sprawdzone
+            # wyżej i w authorized_cipher), bez otwierania audio.
+            if self.spam_guard.is_kicked(self.peer_user.id):
+                return
+            text = str(message.get("text", ""))[:MAX_TEXT_MESSAGE_CHARS]
+            msg_id = str(message.get("msg_id", ""))[:64]
+            if not text or not msg_id:
+                return
+            verdict = self.spam_guard.feed(self.peer_user.id, text)
+            if verdict.is_spam:
+                self.kick_peer_for_spam(verdict)
+                return
+            with self._text_lock:
+                duplicate = msg_id in self._seen_text_ids
+                if not duplicate:
+                    self._seen_text_ids.add(msg_id)
+                    self.text_messages.append({
+                        "id": msg_id,
+                        "from": self.peer_user.id,
+                        "to": self.address_book.self_user.id,
+                        "from_name": self.peer_user.display_name,
+                        "to_name":
+                            self.address_book.self_user.display_name,
+                        "text": text,
+                        "ts": int(message.get("ts") or
+                                  time.time() * 1000),
+                        "direction": "in", "status": "odebrana",
+                    })
+            if not duplicate:
+                print(f"\n💬 {self.peer_user.display_name}: {text}")
+            # Potwierdzenie dostarczenia (też dla duplikatu).
+            self._send_control("text_ack", call_id, msg_id=msg_id)
+        elif message_type == "text_ack":
+            msg_id = str(message.get("msg_id", ""))
+            with self._text_lock:
+                for entry in self.text_messages:
+                    if entry["id"] == msg_id \
+                            and entry["direction"] == "out":
+                        entry["status"] = "dostarczona"
         elif message_type == "message":
             if self.call.audio_allowed and call_id == self.call.call_id:
                 text = str(message.get("text", ""))[:500]
@@ -2752,6 +2873,15 @@ class Communicator:
         except (PermissionError, ValueError) as exc:
             print(exc)
 
+    def _send_chat_command(self, parsed: ParsedCommand) -> None:
+        try:
+            if parsed.target_id and \
+                    parsed.target_id != self.peer_user.id:
+                self.switch_peer(parsed.target_id)
+            self.send_chat_message(parsed.text or "")
+        except (PermissionError, RuntimeError, ValueError) as exc:
+            print(exc)
+
     def _execute_spoken(self, parsed: ParsedCommand) -> None:
         """Wykonuje komendę rozpoznaną z mowy (Vosk albo Moses)."""
         command = parsed.command
@@ -2772,6 +2902,8 @@ class Communicator:
             self._book_command(parsed)
         elif command == "say":
             self.send_text_message(parsed.text or "")
+        elif command == "text":
+            self._send_chat_command(parsed)
         elif command == "record_voice_sample":
             self.record_default_voice()
         elif command == "c":
@@ -2852,6 +2984,8 @@ class Communicator:
                 self._book_command(parsed)
             elif command == "say":
                 self.send_text_message(parsed.text or "")
+            elif command == "text":
+                self._send_chat_command(parsed)
             elif command == "record_voice_sample":
                 self.record_default_voice()
             elif command == "c":

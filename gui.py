@@ -58,6 +58,13 @@ button:disabled{opacity:.35}
 input{width:100%;box-sizing:border-box;font-size:17px;padding:14px;
  border-radius:10px;border:1px solid #35506b;background:#0b0f13;color:#e8eef2}
 #log{white-space:pre-wrap;font-size:14px;color:#b9c9d6}
+#chat{display:flex;flex-direction:column;gap:6px;max-height:50vh;
+ overflow-y:auto;padding:4px 0}
+.msg{max-width:85%;padding:10px 12px;border-radius:14px;
+ background:#182028;align-self:flex-start;white-space:pre-wrap;
+ word-break:break-word}
+.msg.out{align-self:flex-end;background:#1d5c2e}
+.msg .meta{display:block;margin-top:4px}
 </style></head><body>
 <header><h1>📞 Komunikator</h1><div id="status">Ładowanie…</div></header>
 <section>
@@ -66,6 +73,12 @@ input{width:100%;box-sizing:border-box;font-size:17px;padding:14px;
 <button id="btn-end" class="danger" onclick="act('end')">📴 Rozłącz</button>
 <button id="btn-dnd" class="warn" onclick="act('dnd')">🔕 DND</button>
 <button id="btn-ptt" class="big" onclick="act('ptt')">🎙️ Nadawanie (PTT)</button>
+</section>
+<section><h2>Wiadomości</h2><div id="chat-peer" class="meta"></div>
+<div id="chat"></div>
+<input id="msg" placeholder="Wiadomość tekstowa do znajomego…"
+ onkeydown="if(event.key==='Enter')sendMsg()">
+<button class="big call" onclick="sendMsg()">💬 Wyślij wiadomość</button>
 </section>
 <section><h2>Książka adresowa</h2><div id="users"></div></section>
 <section><h2>Komenda</h2>
@@ -85,6 +98,12 @@ async function act(a){const s=await api('/api/action',{action:a});
   if(s.message)log(s.message); refresh(s);}
 async function call(id){const s=await api('/api/action',
   {action:'call',user_id:id}); if(s.message)log(s.message); refresh(s);}
+async function sendMsg(){const i=document.getElementById('msg');
+  const s=await api('/api/message',{text:i.value}); i.value='';
+  if(s.message)log(s.message); refresh(s);}
+async function chatWith(id){const s=await api('/api/action',
+  {action:'chat',user_id:id}); if(s.message)log(s.message); refresh(s);
+  document.getElementById('msg').focus();}
 async function sendCmd(){const i=document.getElementById('cmd');
   const s=await api('/api/command',{text:i.value}); i.value='';
   if(s.message)log(s.message); refresh(s);}
@@ -101,6 +120,21 @@ function refresh(s){
     '🎙️ Nadawanie (PTT)';
   document.getElementById('btn-dnd').textContent=s.dnd?
     '🔕 DND: WŁĄCZONE':'🔕 DND';
+  document.getElementById('chat-peer').textContent=s.peer?
+    'Rozmowa z: '+s.peer.display_name+' ('+s.peer.id+')':
+    'Wybierz znajomego przyciskiem 💬 Napisz w książce.';
+  const chat=document.getElementById('chat'); chat.innerHTML='';
+  for(const m of (s.messages||[])){
+    const d=document.createElement('div');
+    d.className='msg'+(m.direction==='out'?' out':'');
+    const t=document.createElement('span'); t.textContent=m.text;
+    const meta=document.createElement('span'); meta.className='meta';
+    meta.textContent=m.from_name+' · '+
+      new Date(m.ts).toLocaleTimeString()+
+      (m.direction==='out'?' · '+m.status:'');
+    d.appendChild(t); d.appendChild(meta); chat.appendChild(d);
+  }
+  chat.scrollTop=chat.scrollHeight;
   const box=document.getElementById('users'); box.innerHTML='';
   for(const u of s.users){
     const d=document.createElement('div'); d.className='user';
@@ -114,6 +148,9 @@ function refresh(s){
     if(u.can_connect){
       const b=document.createElement('button'); b.className='call';
       b.textContent='Połącz'; b.onclick=()=>call(u.id); d.appendChild(b);
+      const w=document.createElement('button');
+      w.textContent='💬 Napisz'; w.onclick=()=>chatWith(u.id);
+      d.appendChild(w);
     }
     box.appendChild(d);
   }
@@ -228,6 +265,15 @@ class GuiBackend:
                 self.book_mode.exit()
                 session.initiate_call()
                 return f"Dzwonię do {session.peer_user.display_name}…"
+            if action == "chat":
+                if not user_id:
+                    return "Wybierz znajomego z książki."
+                try:
+                    session = self.ensure_session(user_id)
+                except (PermissionError, RuntimeError, ValueError) as exc:
+                    return str(exc)
+                return (f"Wiadomości z {session.peer_user.display_name} "
+                        "— pisz poniżej. Bez połączenia głosowego.")
             if action == "dnd" and self.session is None:
                 self.dnd = not self.dnd
                 return ("Nie przeszkadzać: włączone (dzwonek ciszej)."
@@ -258,6 +304,23 @@ class GuiBackend:
                 session.transmitting.set()
                 return "Nadawanie: WŁĄCZONE"
             return f"Nieznana akcja: {action}"
+
+    def send_message(self, text: str,
+                     user_id: str | None = None) -> str:
+        """Wiadomość tekstowa do friend+enabled; bez audio."""
+        with self._lock:
+            try:
+                if user_id:
+                    session = self.ensure_session(user_id)
+                elif self.session is not None:
+                    session = self.session
+                else:
+                    return ("Najpierw wybierz znajomego przyciskiem "
+                            "💬 Napisz w książce adresowej.")
+                session.send_chat_message(text)
+            except (PermissionError, RuntimeError, ValueError) as exc:
+                return str(exc)
+            return f"Wysłano do {session.peer_user.display_name}."
 
     def command(self, text: str) -> str:
         """Ta sama droga co wpisywane komendy w Communicator._control_loop,
@@ -306,6 +369,9 @@ class GuiBackend:
                 return self.action("end")
             if command == "d":
                 return self.action("dnd")
+            if command == "text":
+                return self.send_message(parsed.text or "",
+                                         parsed.target_id)
             if command == "say":
                 if self.session is None:
                     return "Brak sesji — najpierw połącz się ze znajomym."
@@ -395,6 +461,12 @@ class GuiBackend:
                 "audio_allowed": bool(session
                                       and session.call.audio_allowed),
                 "book_mode": self.book_mode.in_book,
+                "peer": ({"id": session.peer_user.id,
+                          "display_name":
+                              session.peer_user.display_name}
+                         if session else None),
+                "messages": (session.chat_history()
+                             if session else []),
                 "users": users,
                 "message": message,
             }
@@ -444,6 +516,9 @@ def make_handler(backend: GuiBackend):
             if self.path == "/api/action":
                 message = backend.action(payload.get("action", ""),
                                          payload.get("user_id"))
+            elif self.path == "/api/message":
+                message = backend.send_message(payload.get("text", ""),
+                                               payload.get("user_id"))
             elif self.path == "/api/command":
                 message = backend.command(payload.get("text", ""))
             else:

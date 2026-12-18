@@ -586,6 +586,25 @@ Opcje: `--port` (port GUI, domyślnie 8765), `--listen-port`
 np. żeby odbierać połączenia przychodzące; bez `--user` sesja
 powstaje przy pierwszym naciśnięciu Połącz.
 
+## Wiadomości tekstowe
+
+Prawdziwy czat tekstowy między znajomymi przez ten sam szyfrowany
+kanał kontrolny (AES-256-GCM, pakiety `text`/`text_ack`). Wiadomość
+nie wymaga połączenia głosowego i go nie otwiera — audio dalej płynie
+tylko po akceptacji. Pisać może tylko friend+enabled z książki;
+pakiety od obcych/wyłączonych są odrzucane jak przy połączeniach.
+Odbiorca odsyła potwierdzenie dostarczenia, więc własna wiadomość
+zmienia status z `wyslana` na `dostarczona`. Historia rozmowy jest
+tylko w pamięci sesji (maks. 1000 znaków na wiadomość), antyspam
+działa tak samo jak przy `powiedz`.
+
+W GUI: przy znajomym w książce przycisk **💬 Napisz**, potem pole
+wiadomości w sekcji „Wiadomości” (historia z nadawcą, czasem
+i statusem). Komendą: `wiadomosc <tekst>` albo `napisz <tekst>`
+do wybranego znajomego, ewentualnie `wiadomosc do bakita <tekst>`.
+`powiedz <tekst>` bez zmian znaczy tekst mówiony (TTS/głos domyślny)
+podczas zaakceptowanego połączenia.
+
 Audio: jeśli dostępny jest `sounddevice`, GUI otwiera mikrofon
 i głośnik tak jak `Communicator.run()`; bez niego działa
 sygnalizacja i komendy, a status na stronie mówi wprost, że
