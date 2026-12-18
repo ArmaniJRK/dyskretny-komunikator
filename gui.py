@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import pathlib
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -35,6 +36,7 @@ PAGE = """<!DOCTYPE html>
 <html lang="pl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Komunikator</title>
+<link rel="icon" type="image/png" href="/icon.png">
 <style>
 body{font-family:sans-serif;margin:0;background:#101418;color:#e8eef2}
 header{padding:12px;background:#182028;position:sticky;top:0}
@@ -414,6 +416,17 @@ def make_handler(backend: GuiBackend):
         def do_GET(self):
             if self.path in ("/", "/index.html"):
                 self._send(200, PAGE, "text/html; charset=utf-8")
+            elif self.path in ("/icon.png", "/favicon.ico"):
+                icon = pathlib.Path(__file__).with_name("assets") / "icon.png"
+                if icon.exists():
+                    data = icon.read_bytes()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/png")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                else:
+                    self._send(404, "{}", "application/json")
             elif self.path == "/api/state":
                 self._send(200, json.dumps(backend.state()),
                            "application/json; charset=utf-8")
