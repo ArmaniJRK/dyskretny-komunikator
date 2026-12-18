@@ -1,0 +1,16 @@
+# Środowisko i cache Pythona
+.venv/
+__pycache__/
+*.pyc
+
+# Prywatne dane — NIGDY nie wysyłaj na GitHub
+address_book.json
+voice_profiles/
+.env
+*.wav
+
+# Paczki
+*.zip
+voice_samples/
+.communicator-session.json
+pairing_key.json

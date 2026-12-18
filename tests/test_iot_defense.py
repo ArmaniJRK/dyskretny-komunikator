@@ -1,7 +1,8 @@
 import unittest
 
 from iot_defense import (assess_password, audit_own_device,
-                         security_checklist)
+                         classify_address, main,
+                         network_self_check, security_checklist)
 
 
 class TestPasswordAssessment(unittest.TestCase):
@@ -77,6 +78,48 @@ class TestChecklist(unittest.TestCase):
         for item in items:
             self.assertTrue(item["title"])
             self.assertTrue(item["detail"])
+
+
+class TestNetworkSelfCheck(unittest.TestCase):
+    def test_classify_cgnat_private_public(self):
+        self.assertEqual(classify_address("100.80.1.2")[0], "cgnat")
+        self.assertEqual(classify_address("192.168.1.5")[0], "prywatny")
+        self.assertEqual(classify_address("8.8.8.8")[0], "publiczny")
+        self.assertEqual(classify_address("127.0.0.1")[0], "loopback")
+
+    def test_cgnat_with_working_internet_is_not_sandbox(self):
+        result = network_self_check(
+            local_address="100.80.1.2",
+            resolver=lambda name: "93.184.216.34",
+            connector=lambda h, p, t: True,
+            public_address_fetcher=lambda: "203.0.113.7")
+        self.assertEqual(result.local_kind, "cgnat")
+        self.assertTrue(result.dns_ok)
+        self.assertTrue(result.internet_ok)
+        self.assertIn("nie dowód", result.verdict)
+
+    def test_dns_failure_distinguished(self):
+        def bad_resolver(name):
+            raise OSError("dns")
+        result = network_self_check(
+            local_address="192.168.1.5", resolver=bad_resolver,
+            connector=lambda h, p, t: True,
+            public_address_fetcher=lambda: None)
+        self.assertFalse(result.dns_ok)
+        self.assertIn("DNS", result.verdict)
+
+    def test_offline_makes_no_outbound_calls(self):
+        def boom(*a):
+            raise AssertionError("offline nie łączy się na zewnątrz")
+        result = network_self_check(
+            offline=True, local_address="10.0.0.2",
+            resolver=boom, connector=boom,
+            public_address_fetcher=boom)
+        self.assertIsNone(result.dns_ok)
+        self.assertIsNone(result.internet_ok)
+
+    def test_cli_checklist_runs(self):
+        self.assertEqual(main(["--checklista"]), 0)
 
 
 if __name__ == "__main__":

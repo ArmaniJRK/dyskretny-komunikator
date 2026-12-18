@@ -16,6 +16,11 @@ własnej sieci:
    logowania, bez wysyłania czegokolwiek poza nawiązaniem
    połączenia TCP. Używaj wyłącznie na własnym sprzęcie.
 3. security_checklist() — lista zabezpieczeń do odhaczenia.
+4. network_self_check() / CLI `--siec` — autotest własnego
+   połączenia (telefon/Termux): adres interfejsu, klasyfikacja
+   NAT/CGNAT, DNS i osiągalność internetu. Pomaga odróżnić
+   zwykły NAT operatora/routera od realnego braku łączności;
+   sam adres prywatny/CGNAT nie jest dowodem sandboxa.
 
 Zasady komunikatora bez zmian: łączyć mogą się tylko znajomi
 z książki (relation="friend", enabled=true) i tylko po
@@ -23,9 +28,12 @@ akceptacji odbiorcy. Ten moduł nikomu nie daje prawa połączenia.
 """
 from __future__ import annotations
 
+import argparse
+import getpass
 import ipaddress
 import re
 import socket
+import urllib.request
 from dataclasses import dataclass
 
 from iot_catalog import IOT_PROTOCOLS
@@ -343,3 +351,219 @@ SECURITY_CHECKLIST: tuple[dict, ...] = (
 def security_checklist() -> tuple[dict, ...]:
     """Checklista zabezpieczeń własnych urządzeń IoT (kopia danych)."""
     return tuple(dict(item) for item in SECURITY_CHECKLIST)
+
+
+# --- 4. Autotest własnej sieci (telefon / Termux) ---------------------------
+
+_CGNAT = ipaddress.ip_network("100.64.0.0/10")
+
+
+def classify_address(address: str) -> tuple[str, str]:
+    """Klasyfikuj adres IP: (rodzaj, wyjaśnienie po polsku)."""
+    ip = ipaddress.ip_address(address)
+    if ip.is_loopback:
+        return ("loopback", "adres lokalny samego urządzenia")
+    if isinstance(ip, ipaddress.IPv4Address) and ip in _CGNAT:
+        return ("cgnat",
+                "CGNAT operatora (100.64.0.0/10) — normalne w sieci "
+                "komórkowej, telefon jest za NAT-em operatora; to "
+                "samo nie znaczy sandbox ani intranet")
+    if ip.is_private:
+        return ("prywatny",
+                "adres prywatny — zwykle NAT routera/Wi-Fi albo "
+                "sieci operatora; normalne w domu i na komórce")
+    if ip.is_link_local:
+        return ("link-local",
+                "adres link-local — brak normalnego adresu z DHCP; "
+                "sprawdź Wi-Fi/dane komórkowe")
+    if ip.is_global:
+        return ("publiczny", "adres publiczny, widoczny w internecie")
+    return ("inny", "adres specjalnego przeznaczenia")
+
+
+@dataclass(frozen=True)
+class NetworkSelfCheck:
+    local_address: str | None
+    local_kind: str | None
+    local_explanation: str | None
+    dns_ok: bool | None
+    internet_ok: bool | None
+    public_address: str | None
+    verdict: str
+
+
+def _outbound_local_address() -> str | None:
+    """Adres interfejsu, którym urządzenie wyszłoby do internetu.
+
+    UDP connect bez wysyłania danych — tylko wybór trasy.
+    """
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(2)
+            sock.connect(("1.1.1.1", 53))
+            return sock.getsockname()[0]
+    except OSError:
+        return None
+
+
+def _fetch_public_address(timeout: float = 4) -> str | None:
+    try:
+        with urllib.request.urlopen(
+                "https://ifconfig.me/ip", timeout=timeout) as resp:
+            text = resp.read(64).decode("ascii", "ignore").strip()
+        return ipaddress.ip_address(text).compressed
+    except Exception:
+        return None
+
+
+def network_self_check(offline: bool = False,
+                       local_address=None, resolver=None,
+                       connector=None,
+                       public_address_fetcher=None
+                       ) -> NetworkSelfCheck:
+    """Sprawdź własne połączenie: adres, NAT/CGNAT, DNS, internet.
+
+    `offline=True` pomija wszystkie połączenia wychodzące.
+    Funkcje można podmienić w testach. Publiczne IP jest
+    pobierane z ifconfig.me tylko, gdy nie ma trybu offline.
+    """
+    if local_address is None:
+        local_address = _outbound_local_address()
+    kind = explanation = None
+    if local_address:
+        try:
+            kind, explanation = classify_address(local_address)
+        except ValueError:
+            local_address = None
+
+    dns_ok = internet_ok = None
+    public_address = None
+    if not offline:
+        if resolver is None:
+            def resolver(name):
+                return socket.gethostbyname(name)
+        try:
+            resolver("example.com")
+            dns_ok = True
+        except Exception:
+            dns_ok = False
+        if connector is None:
+            def connector(host, port, timeout):
+                with socket.create_connection((host, port),
+                                              timeout=timeout):
+                    return True
+        try:
+            internet_ok = bool(connector("1.1.1.1", 443, 4))
+        except Exception:
+            internet_ok = False
+        fetcher = public_address_fetcher or _fetch_public_address
+        try:
+            public_address = fetcher()
+        except Exception:
+            public_address = None
+
+    if offline:
+        verdict = ("Tryb offline: widać tylko adres lokalny. "
+                   "Uruchom bez --offline, żeby sprawdzić DNS "
+                   "i internet.")
+    elif internet_ok and dns_ok:
+        verdict = ("Internet i DNS działają. Adres prywatny/CGNAT "
+                   "to zwykły NAT routera/operatora — nie dowód "
+                   "sandboxa ani osobnego intranetu.")
+    elif internet_ok and not dns_ok:
+        verdict = ("Połączenie po adresie IP działa, a DNS nie — "
+                   "to problem z DNS, nie sandbox.")
+    elif not internet_ok:
+        verdict = ("Brak połączenia wychodzącego do internetu — "
+                   "sprawdź dane komórkowe/Wi-Fi, tryb samolotowy "
+                   "i VPN; dopiero potem podejrzewaj blokadę.")
+    else:
+        verdict = "Wynik niejednoznaczny — uruchom test jeszcze raz."
+    return NetworkSelfCheck(
+        local_address=local_address, local_kind=kind,
+        local_explanation=explanation, dns_ok=dns_ok,
+        internet_ok=internet_ok, public_address=public_address,
+        verdict=verdict)
+
+
+# --- CLI: jedna komenda w Termuxie na telefonie -----------------------------
+
+def _print_network_check(result: NetworkSelfCheck) -> None:
+    if result.local_address:
+        print(f"Adres urządzenia: {result.local_address} "
+              f"({result.local_kind})")
+        print(f"  {result.local_explanation}")
+    else:
+        print("Adres urządzenia: nie udało się ustalić")
+    if result.dns_ok is not None:
+        print(f"DNS: {'OK' if result.dns_ok else 'NIE DZIAŁA'}")
+    if result.internet_ok is not None:
+        print(f"Internet (1.1.1.1:443): "
+              f"{'OK' if result.internet_ok else 'BRAK'}")
+    if result.public_address:
+        print(f"Publiczne IP widziane z internetu: "
+              f"{result.public_address}")
+    print(f"Wniosek: {result.verdict}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Obrona własnych urządzeń IoT i autotest sieci "
+                    "(np. w Termuxie na telefonie).")
+    parser.add_argument("--siec", action="store_true",
+                        help="autotest własnego połączenia: adres, "
+                             "NAT/CGNAT, DNS, internet")
+    parser.add_argument("--offline", action="store_true",
+                        help="z --siec: bez połączeń wychodzących")
+    parser.add_argument("--checklista", action="store_true",
+                        help="pokaż checklistę zabezpieczeń IoT")
+    parser.add_argument("--haslo", action="store_true",
+                        help="oceń hasło własnego urządzenia "
+                             "(wpisywane ukryte, nigdzie nie wysyłane)")
+    parser.add_argument("--audyt", metavar="HOST",
+                        help="audyt portów JEDNEGO własnego urządzenia")
+    args = parser.parse_args(argv)
+
+    if args.siec:
+        _print_network_check(
+            network_self_check(offline=args.offline))
+        return 0
+    if args.checklista:
+        for i, item in enumerate(security_checklist(), 1):
+            print(f"{i}. {item['title']}\n   {item['detail']}")
+        return 0
+    if args.haslo:
+        password = getpass.getpass(
+            "Hasło własnego urządzenia (ukryte): ")
+        result = assess_password(password)
+        print(f"Ocena: {result.score}/4 ({result.label}), "
+              f"długość {result.length}")
+        for warning in result.warnings:
+            print(f"  ! {warning}")
+        for tip in result.recommendations:
+            print(f"  - {tip}")
+        return 0
+    if args.audyt:
+        print(f"Audyt własnego urządzenia: {args.audyt} "
+              "(tylko TCP connect, bez logowania)")
+        audit = audit_own_device(args.audyt)
+        if audit.findings:
+            for finding in audit.findings:
+                print(f"  port {finding.port} {finding.service} "
+                      f"[{finding.risk}]: {finding.advice}")
+        else:
+            print("  Żaden typowy port IoT nie odpowiada.")
+        for tip in audit.recommendations:
+            print(f"  - {tip}")
+        return 0
+    parser.print_help()
+    print("\nPrzykłady w Termuxie:")
+    print("  python iot_defense.py --siec")
+    print("  python iot_defense.py --checklista")
+    print("  python iot_defense.py --haslo")
+    print("  python iot_defense.py --audyt 192.168.1.1")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

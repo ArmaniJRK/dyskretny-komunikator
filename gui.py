@@ -1,0 +1,489 @@
+#!/usr/bin/env python3
+"""GUI komunikatora: lokalny serwer HTTP (tylko stdlib), jedna strona
+zoptymalizowana pod telefon. Uruchomienie w Termuxie:
+
+    python gui.py [--address-book address_book.json] [--port 8765]
+                  [--listen-port 5005] [--passphrase HASLO] [--dnd]
+
+Potem w przeglądarce telefonu: http://127.0.0.1:8765
+
+Zasady bez zmian: łączyć się może tylko friend+enabled z książki,
+audio płynie dopiero po akceptacji (CallManager.audio_allowed),
+obcy nie ma wstępu. GUI steruje prawdziwymi obiektami AddressBook
+i Communicator; sesja UDP powstaje przy pierwszym połączeniu do
+znajomego (albo od razu, gdy podasz --user ID znajomego).
+Audio: jeśli dostępny jest sounddevice, GUI otwiera mikrofon i
+głośnik tak jak Communicator.run(); bez sounddevice działa
+sygnalizacja i komendy, ale bez dźwięku (status pokazuje to wprost).
+Serwer słucha tylko na 127.0.0.1 — nie wystawiaj go na zewnątrz.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from communicator import (
+    AddressBook, BookMode, CallState, Communicator, Relation,
+    command_help_text, parse_thought_command, rms_level,
+    SAMPLES_PER_FRAME, USER_ALL, USER_NOONE,
+)
+
+PAGE = """<!DOCTYPE html>
+<html lang="pl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Komunikator</title>
+<style>
+body{font-family:sans-serif;margin:0;background:#101418;color:#e8eef2}
+header{padding:12px;background:#182028;position:sticky;top:0}
+h1{font-size:20px;margin:0}
+#status{margin-top:6px;font-size:15px}
+.ringing{color:#ffd54f;font-weight:bold}
+.connected{color:#7ee787;font-weight:bold}
+section{padding:12px}
+button{font-size:17px;padding:14px 10px;margin:4px;border:0;border-radius:10px;
+ background:#26313c;color:#e8eef2;min-width:44%}
+button:active{background:#35506b}
+button:disabled{opacity:.35}
+.big{width:100%;padding:18px;font-size:19px}
+.call{background:#1d5c2e}.danger{background:#7a1f1f}.warn{background:#6b5510}
+.user{display:flex;justify-content:space-between;align-items:center;
+ padding:10px;margin:6px 0;background:#182028;border-radius:10px}
+.user button{min-width:0;padding:10px 16px}
+.meta{font-size:13px;color:#9fb2c1}
+input{width:100%;box-sizing:border-box;font-size:17px;padding:14px;
+ border-radius:10px;border:1px solid #35506b;background:#0b0f13;color:#e8eef2}
+#log{white-space:pre-wrap;font-size:14px;color:#b9c9d6}
+</style></head><body>
+<header><h1>📞 Komunikator</h1><div id="status">Ładowanie…</div></header>
+<section>
+<button id="btn-accept" class="call" onclick="act('accept')">✅ Odbierz</button>
+<button id="btn-reject" class="danger" onclick="act('reject')">🚫 Odrzuć</button>
+<button id="btn-end" class="danger" onclick="act('end')">📴 Rozłącz</button>
+<button id="btn-dnd" class="warn" onclick="act('dnd')">🔕 DND</button>
+<button id="btn-ptt" class="big" onclick="act('ptt')">🎙️ Nadawanie (PTT)</button>
+</section>
+<section><h2>Książka adresowa</h2><div id="users"></div></section>
+<section><h2>Komenda</h2>
+<input id="cmd" placeholder="np. ksiazka, potem polacz bakita / rozlacz"
+ onkeydown="if(event.key==='Enter')sendCmd()">
+<button class="big" onclick="sendCmd()">Wyślij komendę</button>
+<div id="log"></div></section>
+<script>
+async function api(path, body){
+  const r = await fetch(path, body ? {method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(body)} : {});
+  return r.json();
+}
+function log(t){document.getElementById('log').textContent=t;}
+async function act(a){const s=await api('/api/action',{action:a});
+  if(s.message)log(s.message); refresh(s);}
+async function call(id){const s=await api('/api/action',
+  {action:'call',user_id:id}); if(s.message)log(s.message); refresh(s);}
+async function sendCmd(){const i=document.getElementById('cmd');
+  const s=await api('/api/command',{text:i.value}); i.value='';
+  if(s.message)log(s.message); refresh(s);}
+function refresh(s){
+  const st=document.getElementById('status');
+  st.textContent=s.status_text;
+  st.className=s.call_state==='ringing'?'ringing':
+    (s.call_state==='connected'?'connected':'');
+  document.getElementById('btn-accept').disabled=s.call_state!=='ringing';
+  document.getElementById('btn-reject').disabled=s.call_state!=='ringing';
+  document.getElementById('btn-end').disabled=s.call_state==='idle';
+  document.getElementById('btn-ptt').textContent=s.transmitting?
+    '🎙️ Nadawanie: WŁĄCZONE (dotknij, aby wyłączyć)':
+    '🎙️ Nadawanie (PTT)';
+  document.getElementById('btn-dnd').textContent=s.dnd?
+    '🔕 DND: WŁĄCZONE':'🔕 DND';
+  const box=document.getElementById('users'); box.innerHTML='';
+  for(const u of s.users){
+    const d=document.createElement('div'); d.className='user';
+    const left=document.createElement('div');
+    left.innerHTML='<b></b> <span class="meta"></span>';
+    left.querySelector('b').textContent=
+      (u.dog_flag?'🐕 ':'')+u.display_name;
+    left.querySelector('.meta').textContent=
+      u.id+' · '+u.relation_label+(u.enabled?'':' · wyłączony');
+    d.appendChild(left);
+    if(u.can_connect){
+      const b=document.createElement('button'); b.className='call';
+      b.textContent='Połącz'; b.onclick=()=>call(u.id); d.appendChild(b);
+    }
+    box.appendChild(d);
+  }
+}
+async function poll(){try{refresh(await api('/api/state'));}catch(e){}}
+poll(); setInterval(poll,1500);
+</script></body></html>
+"""
+
+
+class GuiBackend:
+    """Stan GUI na prawdziwych obiektach książki i sesji."""
+
+    def __init__(self, book: AddressBook, *, book_path=None,
+                 passphrase: str | None = None, listen_port: int = 5005,
+                 dnd: bool = False, session_factory=None):
+        self.book = book
+        self.book_path = book_path
+        self.passphrase = passphrase
+        self.listen_port = listen_port
+        self.dnd = dnd
+        self.session: Communicator | None = None
+        self.book_mode = BookMode()
+        self.audio_note = "audio: sesja jeszcze nieutworzona"
+        self._lock = threading.RLock()
+        self._session_factory = session_factory or self._make_session
+
+    def _make_session(self, user_id: str) -> Communicator:
+        return Communicator(
+            address_book=self.book, peer_user_id=user_id,
+            listen_port=self.listen_port, passphrase=self.passphrase,
+            dnd=self.dnd, address_book_path=self.book_path)
+
+    def ensure_session(self, user_id: str) -> Communicator:
+        """Sesja tylko dla friend+enabled; require_friend w
+        konstruktorze Communicatora egzekwuje regułę."""
+        with self._lock:
+            if self.session is not None:
+                if self.session.peer_user.id != user_id:
+                    self.session.switch_peer(user_id)
+                return self.session
+            session = self._session_factory(user_id)
+            self.session = session
+            self._start_session_threads(session)
+            return session
+
+    def _start_session_threads(self, session: Communicator) -> None:
+        for target in (session._sender_loop, session._receiver_loop,
+                       session._signaling_loop):
+            threading.Thread(target=target, daemon=True).start()
+        self._start_audio(session)
+
+    def _start_audio(self, session: Communicator) -> None:
+        try:
+            import sounddevice as sd
+        except Exception:
+            self.audio_note = ("audio: brak sounddevice — sygnalizacja "
+                               "działa, dźwięk nie")
+            return
+
+        def on_input(indata, frames, time_info, status):
+            pcm = bytes(indata)
+            if session.voice_isolator is not None:
+                pcm = session.voice_isolator.process(pcm)
+            session._feed_speech(pcm)
+            if not session.transmitting.is_set() \
+                    or not session.call.audio_allowed:
+                return
+            if session.config.vad_threshold > 0 and \
+                    rms_level(pcm) < session.config.vad_threshold:
+                return
+            try:
+                session._send_queue.put_nowait(pcm)
+            except Exception:
+                pass
+
+        def audio_loop():
+            try:
+                with sd.RawInputStream(
+                        samplerate=session.config.sample_rate,
+                        blocksize=SAMPLES_PER_FRAME, dtype="int16",
+                        channels=session.config.channels,
+                        device=session.input_device, callback=on_input), \
+                        sd.RawOutputStream(
+                            samplerate=session.config.sample_rate,
+                            blocksize=SAMPLES_PER_FRAME, dtype="int16",
+                            channels=session.config.channels,
+                            device=session.output_device) as output:
+                    self.audio_note = "audio: mikrofon i głośnik aktywne"
+                    while not session.stop_event.is_set():
+                        try:
+                            pcm = session._play_queue.get(timeout=0.2)
+                        except Exception:
+                            continue
+                        with session._stream_lock:
+                            output.write(pcm)
+            except Exception as exc:
+                self.audio_note = f"audio: niedostępne ({exc})"
+
+        threading.Thread(target=audio_loop, daemon=True).start()
+
+    # -- akcje -----------------------------------------------------
+    def action(self, action: str, user_id: str | None = None) -> str:
+        with self._lock:
+            if action == "call":
+                if not user_id:
+                    return "Wybierz znajomego z książki."
+                try:
+                    session = self.ensure_session(user_id)
+                except (PermissionError, RuntimeError, ValueError) as exc:
+                    return str(exc)
+                self.book_mode.exit()
+                session.initiate_call()
+                return f"Dzwonię do {session.peer_user.display_name}…"
+            if action == "dnd" and self.session is None:
+                self.dnd = not self.dnd
+                return ("Nie przeszkadzać: włączone (dzwonek ciszej)."
+                        if self.dnd else "Nie przeszkadzać: wyłączone.")
+            if self.session is None:
+                return "Brak sesji — najpierw połącz się ze znajomym."
+            session = self.session
+            if action == "accept":
+                session.accept_call()
+                return "Połączono. Audio dopiero teraz płynie."
+            if action == "reject":
+                session.reject_call()
+                return "Odrzucono połączenie."
+            if action == "end":
+                session.end_call()
+                return "Rozłączono."
+            if action == "dnd":
+                session.toggle_dnd()
+                self.dnd = session.call.availability.value == "dnd"
+                return f"Dostępność: {session.call.availability.label_pl}"
+            if action == "ptt":
+                if not session.call.audio_allowed:
+                    return ("Brak zaakceptowanego połączenia — "
+                            "nadawanie zablokowane.")
+                if session.transmitting.is_set():
+                    session.transmitting.clear()
+                    return "Nadawanie: wyłączone"
+                session.transmitting.set()
+                return "Nadawanie: WŁĄCZONE"
+            return f"Nieznana akcja: {action}"
+
+    def command(self, text: str) -> str:
+        """Ta sama droga co wpisywane komendy w Communicator._control_loop,
+        ale wynik wraca jako tekst do GUI zamiast print()."""
+        with self._lock:
+            parsed = parse_thought_command(text, self.book.users.values())
+            if parsed is None:
+                return (f"Nieznana komenda: {text.strip()!r}.\n"
+                        + command_help_text())
+            command = parsed.command
+            if command == "book":
+                self.book_mode.enter()
+                if self.session is not None:
+                    self.session.book_mode.enter()
+                return "Książka adresowa otwarta (wyjdz = wyjście)."
+            if command == "exit_book":
+                self.book_mode.exit()
+                if self.session is not None:
+                    self.session.book_mode.exit()
+                return "Wyszedłeś z książki adresowej."
+            hint = self.book_mode.blocked_hint(command)
+            if hint:
+                return hint
+            if command in ("add_user", "remove_user", "add_network_id",
+                           "set_dog_flag", "clear_dog_flag"):
+                return self._book_command(parsed)
+            if command == "c":
+                if parsed.target_id == USER_NOONE:
+                    return "noone: brak połączenia."
+                if parsed.target_id == USER_ALL:
+                    friends = self.book.friends()
+                    if not friends:
+                        return "Brak aktywnych znajomych."
+                    msg = self.action("call", friends[0].id)
+                    if self.session is not None:
+                        self.session.call_queue = [u.id for u in friends[1:]]
+                    return msg + " (kolejka: pozostali znajomi)"
+                if parsed.target_id:
+                    return self.action("call", parsed.target_id)
+                return "Podaj, do kogo zadzwonić, np. zadzwon do bakita."
+            if command == "a":
+                return self.action("accept")
+            if command == "r":
+                return self.action("reject")
+            if command == "e":
+                return self.action("end")
+            if command == "d":
+                return self.action("dnd")
+            if command == "say":
+                if self.session is None:
+                    return "Brak sesji — najpierw połącz się ze znajomym."
+                self.session.send_text_message(parsed.text or "")
+                return "Wysłano wiadomość głosową/tekstową."
+            if command == "":
+                return self.action("ptt")
+            if command == "q":
+                return "GUI zamyka się przez Ctrl+C w Termuxie."
+            return command_help_text()
+
+    def _book_command(self, parsed) -> str:
+        from communicator import UserProfile
+        try:
+            if parsed.command == "add_user":
+                user = self.book.add_user(UserProfile(
+                    id=parsed.target_id or "",
+                    display_name=parsed.text or parsed.target_id or "",
+                    relation=Relation(parsed.argument or "acquaintance")))
+                self._save()
+                return f"Dodano {user.display_name} ({user.id})."
+            if parsed.command == "remove_user":
+                user = self.book.remove_user(parsed.target_id or "")
+                self._save()
+                return f"Usunięto {user.display_name} ({user.id})."
+            if parsed.command == "add_network_id":
+                user = self.book.set_network_id(
+                    parsed.target_id or "", parsed.text or "")
+                self._save()
+                return f"Adres sieciowy {user.id}: {user.network_id}"
+            if parsed.command == "set_dog_flag":
+                user = self.book.set_dog_flag(
+                    parsed.target_id or "", True,
+                    alert_distance_m=(float(parsed.argument)
+                                      if parsed.argument else None))
+                self._save()
+                return f"🐕 Oznaczono: {user.display_name} ({user.id})."
+            if parsed.command == "clear_dog_flag":
+                user = self.book.set_dog_flag(parsed.target_id or "", False)
+                self._save()
+                return f"Zdjęto flagę psów: {user.display_name} ({user.id})."
+        except (PermissionError, ValueError) as exc:
+            return str(exc)
+        return "Nieznana komenda książki."
+
+    def _save(self) -> None:
+        if self.book_path:
+            self.book.save(self.book_path)
+
+    def state(self, message: str | None = None) -> dict:
+        with self._lock:
+            session = self.session
+            call_state = (session.call.state.value if session
+                          else CallState.IDLE.value)
+            if session is None:
+                status = (f"Ja: {self.book.self_user.display_name}. "
+                          "Brak sesji — wybierz znajomego. "
+                          + self.audio_note)
+            elif call_state == "ringing":
+                status = (f"🔔 Dzwoni {session.peer_user.display_name} "
+                          f"({session.peer_user.id}) — odbierz albo odrzuć.")
+            elif call_state == "calling":
+                status = f"Dzwonię do {session.peer_user.display_name}…"
+            elif call_state == "connected":
+                status = (f"Połączono z {session.peer_user.display_name}. "
+                          + self.audio_note)
+            else:
+                status = (f"Rozmówca: {session.peer_user.display_name}. "
+                          f"Stan: {session.call.availability.label_pl}. "
+                          + self.audio_note)
+            users = [{
+                "id": u.id,
+                "display_name": u.display_name,
+                "relation": u.relation.value,
+                "relation_label": u.relation.label_pl,
+                "enabled": u.enabled,
+                "dog_flag": u.dog_flag,
+                "can_connect": u.can_connect,
+            } for u in self.book.users.values()
+                if u.relation is not Relation.SELF]
+            return {
+                "status_text": status,
+                "call_state": call_state,
+                "dnd": self.dnd,
+                "transmitting": bool(session
+                                     and session.transmitting.is_set()),
+                "audio_allowed": bool(session
+                                      and session.call.audio_allowed),
+                "book_mode": self.book_mode.in_book,
+                "users": users,
+                "message": message,
+            }
+
+
+def make_handler(backend: GuiBackend):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):  # cisza w Termuxie
+            pass
+
+        def _send(self, code, body, content_type):
+            data = body.encode("utf-8") if isinstance(body, str) else body
+            self.send_response(code)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            if self.path in ("/", "/index.html"):
+                self._send(200, PAGE, "text/html; charset=utf-8")
+            elif self.path == "/api/state":
+                self._send(200, json.dumps(backend.state()),
+                           "application/json; charset=utf-8")
+            else:
+                self._send(404, "{}", "application/json")
+
+        def do_POST(self):
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                payload = json.loads(self.rfile.read(length) or b"{}")
+            except (ValueError, json.JSONDecodeError):
+                self._send(400, json.dumps({"message": "Zły JSON."}),
+                           "application/json; charset=utf-8")
+                return
+            if self.path == "/api/action":
+                message = backend.action(payload.get("action", ""),
+                                         payload.get("user_id"))
+            elif self.path == "/api/command":
+                message = backend.command(payload.get("text", ""))
+            else:
+                self._send(404, "{}", "application/json")
+                return
+            self._send(200, json.dumps(backend.state(message)),
+                       "application/json; charset=utf-8")
+
+    return Handler
+
+
+def serve(backend: GuiBackend, host: str = "127.0.0.1",
+          port: int = 8765) -> ThreadingHTTPServer:
+    return ThreadingHTTPServer((host, port), make_handler(backend))
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(
+        description="GUI komunikatora (lokalny serwer HTTP, stdlib).")
+    parser.add_argument("--address-book", default="address_book.json")
+    parser.add_argument("--port", type=int, default=8765,
+                        help="port GUI na 127.0.0.1 (domyślnie 8765)")
+    parser.add_argument("--listen-port", type=int, default=5005,
+                        help="port UDP sesji komunikatora")
+    parser.add_argument("--user",
+                        help="id znajomego: utwórz sesję od razu "
+                             "(np. żeby odbierać połączenia)")
+    parser.add_argument("--passphrase",
+                        help="hasło ogólne; lepiej passphrase_env w książce")
+    parser.add_argument("--dnd", action="store_true")
+    args = parser.parse_args(argv)
+
+    book_path = Path(args.address_book)
+    book = AddressBook.load(book_path)
+    backend = GuiBackend(book, book_path=book_path,
+                         passphrase=args.passphrase,
+                         listen_port=args.listen_port, dnd=args.dnd)
+    if args.user:
+        backend.ensure_session(args.user)
+    server = serve(backend, port=args.port)
+    print(f"GUI: http://127.0.0.1:{args.port}  (Ctrl+C kończy)")
+    print("Otwórz ten adres w przeglądarce telefonu.")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if backend.session is not None:
+            backend.session.stop_event.set()
+            backend.session.sock.close()
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

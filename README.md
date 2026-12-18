@@ -287,6 +287,21 @@ i we własnej sieci:
   audyt dotyczy wyłącznie własnego sprzętu.
 - `security_checklist()` — checklista zabezpieczeń IoT
   (hasła, firmware, UPnP, segmentacja, Wi-Fi, 2FA, backup).
+- `network_self_check()` / CLI `--siec` — autotest własnego
+  połączenia, np. w Termuxie na telefonie: adres urządzenia,
+  klasyfikacja NAT/CGNAT (100.64.0.0/10 = normalny NAT operatora
+  komórkowego, nie dowód sandboxa/intranetu), DNS, osiągalność
+  internetu i publiczne IP. `--offline` pomija połączenia
+  wychodzące.
+
+Na telefonie (Termux, czysty Python, bez dodatkowych bibliotek):
+
+```bash
+python iot_defense.py --siec
+python iot_defense.py --checklista
+python iot_defense.py --haslo          # hasło wpisywane ukryte
+python iot_defense.py --audyt 192.168.1.1   # tylko własne urządzenie
+```
 
 ```json
 {
@@ -545,6 +560,36 @@ python communicator.py --user jan \
 Pamiętaj o zezwoleniu w zaporze systemowej na ruch UDP na wybranym porcie.
 Prototyp jest przeznaczony do sieci lokalnej; nie wystawiaj portu bezpośrednio
 do internetu.
+
+## GUI na telefon (Termux + przeglądarka)
+
+`gui.py` to lokalny serwer HTTP tylko ze stdlib (bez nowych zależności),
+serwujący jedną stronę zoptymalizowaną pod telefon: lista książki
+adresowej (nazwa, relacja, enabled, 🐕 dog_flag), przyciski
+Połącz/Odbierz/Odrzuć/Rozłącz/DND, nadawanie PTT, status połączenia
+i pole komendy tekstowej działające przez ten sam parser co terminal
+(`parse_thought_command` + `BookMode`, więc np. najpierw `ksiazka`,
+potem `polacz bakita`). Zasady bez zmian: łączyć się może tylko
+friend+enabled, audio płynie dopiero po akceptacji, obcy nie ma wstępu.
+
+W Termuxie, w katalogu repo:
+
+```bash
+python gui.py
+```
+
+Potem w przeglądarce telefonu otwórz `http://127.0.0.1:8765`.
+Serwer słucha tylko na 127.0.0.1 — nie wystawiaj go na zewnątrz.
+Opcje: `--port` (port GUI, domyślnie 8765), `--listen-port`
+(port UDP sesji, domyślnie 5005), `--address-book`, `--passphrase`,
+`--dnd` oraz `--user ID` — sesja ze znajomym tworzona od razu,
+np. żeby odbierać połączenia przychodzące; bez `--user` sesja
+powstaje przy pierwszym naciśnięciu Połącz.
+
+Audio: jeśli dostępny jest `sounddevice`, GUI otwiera mikrofon
+i głośnik tak jak `Communicator.run()`; bez niego działa
+sygnalizacja i komendy, a status na stronie mówi wprost, że
+dźwięku nie ma. Ctrl+C w Termuxie kończy GUI.
 
 ## Ograniczenia prototypu
 
