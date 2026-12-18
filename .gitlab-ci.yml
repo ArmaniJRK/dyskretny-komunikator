@@ -1,0 +1,9 @@
+image: python:3.12
+
+testy:
+  stage: test
+  script:
+    # Testy potrzebuja tylko cryptography; sounddevice (audio) jest
+    # importowane leniwie i nie jest potrzebne w CI.
+    - pip install "cryptography>=42"
+    - python -m unittest discover -s tests -v
