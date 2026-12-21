@@ -1,0 +1,288 @@
+# Changelog — Dyskretny komunikator głosowy
+
+[English version](CHANGELOG.en.md)
+
+Pełna historia zmian prototypu od startu projektu 2026-12-12.
+Wpisy są ułożone chronologicznie, najnowsze na górze. Zasada
+nadrzędna projektu nie zmieniła się od pierwszego dnia: **nikt
+nieznajomy nie może mówić do użytkownika** — połączenie jest możliwe
+wyłącznie ze znajomym z własnej książki adresowej, wszyscy domyślnie
+są wyłączeni (`disabled`), a audio płynie dopiero po akceptacji
+połączenia przez odbiorcę.
+
+## 2026-12-21
+
+- Commit Armaniego „symulator przypala” na jego telefonie (Termux).
+  Treści tego commita nie ma w lokalnej kopii repozytorium, więc
+  szczegóły zmiany nie są tu opisane.
+- Dokumentacja: dodano ten changelog (`CHANGELOG.md`) wraz z wersją
+  angielską (`CHANGELOG.en.md`) oraz angielską wersję README
+  (`README.en.md`), z linkami PL ↔ EN na górze każdej pary plików.
+
+## 2026-12-18
+
+- **GUI na telefon** (`gui.py`): lokalny serwer HTTP tylko ze stdlib,
+  strona na `http://127.0.0.1:8765` zoptymalizowana pod telefon
+  (Termux + przeglądarka). Lista książki adresowej z relacjami
+  i flagami psów, przyciski Połącz / Odbierz / Odrzuć / Rozłącz /
+  DND / PTT oraz pole komendy działające przez ten sam parser co
+  terminal. Opcja `--user <friend>` tworzy sesję od razu, żeby można
+  było odbierać połączenia przychodzące. Zasady bez zmian: łączyć się
+  może tylko friend+enabled, audio dopiero po akceptacji, PTT
+  zablokowane przed akceptacją. Ograniczenia: realne audio dwóch
+  urządzeń i uruchomienie na Moto G54 w Termuxie są nietestowane;
+  dzwonek przychodzący to tylko status na stronie (bez dźwięku
+  dzwonka i zapowiedzi głosowej); Tor i Redis nie są wystawione
+  w GUI; bez `sounddevice` GUI działa bez dźwięku i mówi o tym
+  wprost w statusie.
+- **Ikona aplikacji**: kremowa słuchawka telefoniczna na ciemnej
+  zieleni (`assets/icon.png`), podpięta jako favicon GUI
+  (`/icon.png`) oraz ikony launchera Androida (mipmap, wpis
+  w manifeście).
+- **Szyfrowane wiadomości tekstowe**: pakiety `text` / `text_ack`
+  w tym samym kanale AES-256-GCM. Wiadomość nie wymaga połączenia
+  głosowego i go nie otwiera; pisać może tylko friend+enabled,
+  pakiety od obcych są odrzucane. Potwierdzenie dostarczenia zmienia
+  status z `wyslana` na `dostarczona`. Komendy `wiadomosc <tekst>`
+  i `napisz <tekst>` (ewentualnie `wiadomosc do bakita <tekst>`);
+  `powiedz <tekst>` nadal znaczy tekst mówiony podczas
+  zaakceptowanego połączenia. Limit 1000 znaków, duplikaty po
+  `msg_id` odrzucane, antyspam działa jak przy `powiedz`. W GUI
+  przycisk 💬 Napisz przy znajomym i historia tylko w pamięci sesji
+  (nic nie zapisuje się na dysk, nie ma skrzynki offline — druga
+  strona musi mieć uruchomioną sesję z wybranym nadawcą). Dwa
+  prawdziwe telefony są nietestowane; testy przekazują prawdziwe
+  zaszyfrowane pakiety bezpośrednio między sesjami.
+- **`.gitlab-ci.yml`**: pipeline GitLaba uruchamia ten sam zestaw
+  testów co GitHub Actions (`python -m unittest discover -s tests -v`
+  na Pythonie 3.12, zależność tylko `cryptography`).
+- Publikacja z Termuxa Armaniego na GitHub i GitLab do commita
+  `dbc05ea` „wiadomosci” (wcześniej tego dnia m.in. `b723a90`,
+  `b147327` z `.gitlab-ci.yml` i `10b738d` „icon”).
+
+## 2026-12-14
+
+- **Identyfikatory komórkowe jako `network_id`**: obok adresu MAC,
+  stałego IP i numeru telefonu (`phone:+48...`) doszły prefiksy
+  `imsi:` (14–15 cyfr), `iccid:` (19–20 cyfr, suma Luhn), `imei:`
+  (15 cyfr, suma Luhn) i `msisdn:+48...` (format E.164). Same cyfry
+  bez prefiksu są odrzucane jako niejednoznaczne. To wrażliwe
+  identyfikatory — należą tylko do własnej książki adresowej.
+- **Maskowanie adresu `--stealth`**: prawdziwy `network_id` nie
+  wychodzi w pakietach; zamiast niego idzie pseudonim wyliczony
+  przez HMAC z hasła pary, id nadawcy i epoki godzinowej (rotacja co
+  godzinę, odbiorca przyjmuje epokę bieżącą ±1). Losowy zamaskowany
+  MAC niewynikający z hasła pary jest odrzucany — maskowanie nie
+  osłabia kontroli adresu. Domyślnie stealth jest wyłączony
+  i pakiet z niezgodnym adresem jest odrzucany.
+- **Flaga psa Przypała w książce adresowej**: dowolnego użytkownika
+  własnej książki można oznaczyć flagą psów (`dog_flag`,
+  `alert_distance_m` domyślnie 250 m, `alert_sound="barking_dogs"`),
+  niezależnie od relacji. Komendy trybu książki `oznacz <id> [dystans]`
+  / `odznacz <id>`, CLI `--oznacz` / `--odznacz` / `--alert-distance`,
+  `--list-users` pokazuje 🐕. Oznaczenie nie zmienia reguły
+  połączenia (dalej tylko znajomy) i żyje tylko we własnej książce.
+- **Offline Protocol 0.35** (`offline_heartbeat.py`): heartbeat
+  lokalizacji wysyłany raz po żywym łączu Bluetooth LE / Wi-Fi
+  Direct — bez outboxa, ponawiania i relaya; bez żywego łącza wysyłka
+  po prostu się nie udaje. Pozycję udostępnia tylko sam użytkownik,
+  za zgodą i tylko znajomemu; odbiorca nie zapisuje pozycji
+  i od razu ocenia alert Przypała (psy od dystansu powiadomienia
+  do 0 m, głośniej przy zbliżaniu, panorama stereo, wyciszenie
+  zawsze, DND tylko ścisza). Prawdziwy backend BLE / Wi-Fi Direct
+  jest jeszcze do wstrzyknięcia na urządzeniu.
+- **livekit-plugins-moses 0.2.0** (`moses_stt.py`): rozpoznawanie
+  mowy po polsku jako silnik ASR do wyboru (`--asr-engine moses`,
+  `language="pl"`, krótkie wypowiedzi dekodowane ponownie po
+  polsku). Rozpoznany tekst idzie do tego samego parsera komend co
+  wpisywany. To usługa hostowana — wymaga pakietu, klucza
+  `MOSES_API_KEY` i sieci; domyślnym ASR pozostaje offline'owy Vosk.
+- **HarmoChrono** (`harmochrono_isolator.py`): `--voice-isolator` —
+  lokalna izolacja głosu (ONNX, CPU, bez chmury) przed STT, VAD
+  i nadawaniem PTT; bez pakietu dźwięk przechodzi bez zmian
+  z komunikatem. Izolator nie uwierzytelnia mówcy — weryfikacja
+  profilu głosu nadal jest potrzebna.
+- **Telefonia satelitarna** (`sat_telephony.py`): sieci Iridium
+  (+8816/+8817), Globalstar (+8818/+8819), Inmarsat (+870)
+  i Thuraya (+88216) z wykrywaniem zakresu numeru; identyfikatory
+  `satphone:`, `iridium:`, `globalstar:`, `inmarsat:`, `thuraya:`,
+  `isn:`, `esn:` (8 znaków hex), `meid:` (14 znaków hex) jako
+  `network_id` (numer z innej sieci jest odrzucany). `SatelliteLink`
+  jako żywe łącze heartbeata Offline Protocol 0.35: jedna próba,
+  bez kolejki, backend modemu wstrzykiwany z zewnątrz; prawdziwy
+  modem satelitarny nietestowany.
+- **Mindshare dispatch** (`mindshare_dispatch.py`): konsola
+  dyspozytorska offline w stylu CSS-Mindshare — kanały
+  Select/Unselect/Mute, PTT globalny (simulcast) i per linia,
+  Cross-Patch, tony alarmowe, dekodowanie ANI (MDC1200, Fleetsync,
+  P25, NXDN, DMR) z Emergency tylko od znajomych, Instant Recall
+  60 s, voter. Nowe typy `network_id`: `sip:`, `p25:`, `mdc1200:`,
+  `fleetsync:`, `nxdn:`, `dmr:`. Prawdziwy sprzęt radiowy / P25 /
+  centrala SIP jest jeszcze do wstrzyknięcia jako backend.
+- **Katalog IoT** (`iot_catalog.py`): 14 typów urządzeń i 26
+  protokołów z portami i flagami szyfrowania, identyfikatory
+  własnych urządzeń jako `network_id` (`mqtt:`, `coap:`, `rtsp:`,
+  `onvif:`, `modbus:`, `bacnet:`, `upnp:`, `telnet:`; poświadczenia
+  w identyfikatorze odrzucane). Katalog służy wyłącznie nazywaniu
+  własnych urządzeń — bez skanowania cudzych; wpisanie urządzenia
+  nie daje prawa połączenia. Żadne prawdziwe urządzenie IoT nie
+  było testowane.
+- **Obrona własnych urządzeń IoT** (`iot_defense.py`): wyłącznie
+  obronnie, na własny sprzęt — ocena siły własnego hasła (hasło nie
+  jest wysyłane ani zapisywane, wykrywanie typowych słabych haseł
+  domyślnych), audyt portów TCP jednego własnego urządzenia (bez
+  prób logowania, zakresy adresów odrzucane), 10-punktowa checklista
+  zabezpieczeń oraz CLI do Termuxa: `--siec` (autotest NAT/CGNAT/
+  DNS/internetu/publicznego IP), `--checklista`, `--haslo`,
+  `--audyt`. Audyt na prawdziwym urządzeniu w sieci Armaniego
+  nietestowany; porty UDP poza zakresem.
+- **Import kontaktów**: pole `source` (phone / messenger / whatsapp /
+  signal / telegram) i import z pliku eksportu, np.
+  `--import-contacts plik.vcf --source whatsapp`. Zaimportowane
+  osoby wchodzą bez prawa połączenia, duplikaty są pomijane.
+- Notatka o **phoonnx** w README (alfa 13.4.1a1, offline'owy
+  kandydat na zamiennik Fish Audio) — niepodpięty pod komunikator,
+  zasady zgody bez zmian.
+
+## 2026-12-13
+
+- **Transport Tor** (`tor_transport.py`, `--transport tor`): pakiety
+  kontrolne i audio idą połączeniem TCP przez lokalny proxy SOCKS5
+  Tora (`127.0.0.1:9050`) do adresu `.onion` znajomego z książki;
+  brak adresu `.onion` kończy się błędem zamiast wysyłki bezpośredniej.
+  Odbiór nasłuchuje na lokalnym porcie TCP, na który wskazuje usługa
+  onion; weryfikacja znajomego, deszyfrowanie, dzwonek i akceptacja
+  działają tak samo. Prawdziwe użycie wymaga Tora po obu stronach.
+  Notatka w README: biblioteka Stem jest w większości bez opieki
+  i ma być traktowana jako zależność do wymiany; obecny transport
+  jej nie używa.
+- **Sygnalizacja Redis** (`redis_signaling.py`, `--redis-url`):
+  presence z TTL (heartbeat co 10 s), skrzynka zaproszeń offline na
+  Streamach z potwierdzeniem ACK, dzwonienie tylko od wybranego
+  znajomego z książki, audio dalej dopiero po akceptacji; gdy Redis
+  jest niedostępny, sesja działa dalej bez sygnalizacji. Testowane
+  na odpowiedniku in-memory — prawdziwy serwer Redis nietestowany.
+  Prawdziwe użycie wymaga własnego Redisa i `pip install redis` po
+  obu stronach; akceptacja wraca przez UDP / transport-tor.
+
+## 2026-12-12 — start projektu
+
+- **Prototyp PTT w Pythonie** (`communicator.py`): push-to-talk przez
+  UDP, szyfrowanie AES-256-GCM (losowy nonce, nagłówek jako AAD),
+  jitter buffer, ochrona przed replayem (duplikaty i stare pakiety
+  odrzucane), opcjonalny VAD (domyślny próg `--vad-threshold 600.0`,
+  `0` wyłącza). Dźwięk PCM16 16 kHz mono; prototyp przeznaczony do
+  sieci lokalnej, bez przechodzenia przez NAT. Żywe audio między
+  dwoma komputerami nie było testowane w środowisku budowy.
+- **Książka adresowa friend-only**: połączenie wyłącznie
+  z użytkownikiem `relation="friend"` i `enabled=true` we własnej
+  książce; kontakty, zablokowani i nieznajomi są odrzucani
+  wychodząco, a ich pakiety odrzucane przychodząco. Swobodne
+  zarządzanie książką z CLI (`--add-user`, `--remove-user`,
+  `--set-relation`, `--list-users`, tworzenie nowej książki);
+  właściciela książki nie da się usunąć ani dodać jako kontaktu.
+  Przykładowa książka: `address_book.example.json`; prawdziwa
+  książka jest gitignorowana i poza paczkami.
+- **Stany połączenia i dzwonek**: wszyscy domyślnie `disabled`
+  (mikrofon wyłączony, brak audio); każdy może inicjować i kończyć
+  połączenie; połączenie przychodzące dzwoni dzwonkiem także
+  w trybie „nie przeszkadzać” (ciszej i rzadziej), z krótką
+  zapowiedzią kto dzwoni (nazwa wyłącznie z lokalnej książki, TTS
+  systemowy, `--no-voice-announcement` wyłącza). Odbiorca wybiera
+  akceptację albo odrzucenie przed jakimkolwiek audio; 30 s
+  dzwonienia bez odpowiedzi wraca do `disabled`.
+- **Komendy i aliasy**: `polacz2user` (połącz), `odbierz`, `odrzuć`,
+  `rozlacz`, `dnd`, `nadaj` (PTT), `koniec` oraz warianty (`polacz`,
+  `zadzwon`, `akceptuj`, `nie przeszkadzac`, `cisza`, `mow`, `ptt`),
+  niewrażliwe na wielkość liter, polskie znaki i spacje. Tryb
+  książki komendą `ksiazka` (`polacz`, `dodaj`, `usun`,
+  `dodaj adres`, wyjście `wyjdz`); dzwonienie po nazwie, np.
+  `zadzwon do bakita`, tylko do znajomych. `powiedz <tekst>` —
+  tekst mówiony do rozmówcy przez TTS systemowy albo własny głos
+  domyślny. Program nie czyta myśli i nie wyłącza głosów słyszanych
+  poza nim — komendy wpisuje się w terminalu albo wypowiada do
+  mikrofonu (ASR).
+- **Definicje zbiorcze `all` / `noone`**: `all` = wszyscy aktywni
+  znajomi (kontakty i zablokowani pomijani), `noone` = pusty zbiór.
+  `polacz all` dzwoni kolejno do każdego znajomego, przechodząc
+  dalej po odrzuceniu/zajętości/braku odpowiedzi/zakończeniu;
+  `rozlacz` przerywa kolejkę. `all` i `noone` to zarezerwowane
+  identyfikatory.
+- **Uprawnienia ROOT / FAKEROOT**: Armani ma prawdziwe
+  `ROOT_PERMISSION` (+ `WRITE_EXTERNAL_STORAGE`); każdy inny
+  użytkownik jest rootem tylko we własnym systemie
+  (`FAKEROOT_PERMISSION` + `WRITE_EXTERNAL_STORAGE`, ma je właściciel
+  książki u siebie), a wpis w cudzej książce nie niesie ani roota,
+  ani fakeroota. Nie ma przekazywania administracji i nikt nie może
+  ingerować w cudzy system ani książkę — protokół nie przyjmuje
+  zdalnych komend ustawień.
+- **`network_id`**: unikalny adres sieciowy użytkownika w
+  uwierzytelnionym nagłówku pakietu, sprawdzany względem książki
+  (adres MAC chipa, stały IP, numer telefonu; identyfikatory
+  komórkowe, satelitarne, radiowe i IoT doszły 2026-12-14).
+  Połączenie wymaga adresu sieciowego po obu stronach.
+- **Profile głosu** (`voice_profiles.py`): niezmienny domyślny profil
+  głosu każdego użytkownika (np. `Adam.voice`), zapisywany wyłącznie
+  z próbki nagranej/przekazanej przez samego użytkownika za jego
+  zgodą, do identyfikacji mówcy wypowiadającego komendy. Profil to
+  nie klonowanie głosu ani silne uwierzytelnianie biometryczne;
+  nadpisanie wymaga świadomej flagi `--replace-voice-profile`.
+- **Domyślny głos Fish Audio** (`voice_clone.py`, model
+  `s3-pro-free`, klucz w `FISH_API_KEY`): komenda
+  `nagraj probke glosu` jednorazowo nagrywa własną próbkę
+  użytkownika na jego urządzeniu jako niezmienny głos domyślny
+  (drugie nagranie odrzucane). Próbki nigdy nie są pobierane od
+  innych użytkowników ani wysyłane do rozmówcy; nadawca syntezuje
+  `powiedz` własnym głosem lokalnie i wysyła zaszyfrowane audio PCM,
+  a bez próbki/klucza działa tekst + TTS systemowy. Próbki
+  (`voice_samples/`) i profile (`voice_profiles/`) są gitignorowane
+  i poza paczkami.
+- **Kodek Opus** (`opus_codec.py`): domyślnie `--codec opus`
+  (ramka 640 B PCM → ok. 46 B, ~24 kbit/s zamiast ~256 kbit/s),
+  `--codec pcm` wraca do PCM; bez `opuslib`/libopus automatyczny
+  fallback do PCM.
+- **Rozpoznawanie komend Vosk** (`speech_commands.py`, `--asr`):
+  offline'owe rozpoznawanie mowy po polsku (wymaga pakietu `vosk`
+  i polskiego modelu), rozpoznany tekst idzie do tego samego parsera
+  co komendy wpisywane, a głos mówcy jest weryfikowany względem
+  profilu domyślnego właściciela przed wykonaniem.
+- **Parowanie QR / X25519** (`pairing.py`): `--pairing-code` pokazuje
+  własny kod QR (terminalowy, jeśli jest pakiet `qrcode`), `--pair KOD`
+  dodaje znajomego i wylicza wspólny sekret pary zamiast ręcznego
+  hasła. Klucz prywatny (`pairing_key.json`) poza gitem i paczką.
+- **Szkielet Androida** (`android/`): przycisk PTT, UDP, AES-256-GCM,
+  ten sam protokół, pod Moto G54. Książka adresowa,
+  dzwonienie/akceptacja, Opus i Bluetooth pozostają do dokończenia;
+  żaden APK nie został skompilowany (brak Android SDK w środowisku
+  budowy).
+- **Antyspam**: to samo słowo 3 razy w ciągu 3 minut (z `powiedz`
+  albo słów przekazanych przez `feed_spoken_words()`) kickuje
+  rozmówcę i odrzuca jego zaproszenia (busy, bez dzwonka) przez
+  3 minuty; własny spam blokowany przed wysłaniem. Ustawienia:
+  `--spam-limit` (domyślnie 3, `0` wyłącza), `--spam-window-seconds`,
+  `--spam-kick-seconds`. Frazy obserwowane z wildcardami:
+  `dokładnie`, `skurwysyn`, `*paweł*`, `*nie ma pieniędzy*`,
+  `*nie wierzę*`, `przypał*`, `*dziwk*`.
+- **Logowanie tokenem**: losowy token logowania (przechowywany tylko
+  jego hash, pokazywany raz) z auto-login (`--generate-token`,
+  `--login`, `--auto-login`; plik sesji gitignorowany).
+- **Repozytorium i CI**: projekt przygotowany pod Git (branch
+  `main`), GitHub Actions (`.github/workflows/testy.yml`) uruchamia
+  testy przy pushu i pull requeście; `.gitignore` chroni prawdziwą
+  książkę adresową, profile i próbki głosu, klucz parowania i plik
+  sesji. Repo publiczne na GitHubie (`ArmaniJRK/dyskretny-komunikator`)
+  i na GitLabie w prywatnej grupie `c4hwdp-group`.
+
+## Stan i uczciwe ograniczenia
+
+- Realne audio dwóch urządzeń, GUI na G54 w Termuxie, wiadomości
+  między dwoma prawdziwymi telefonami, prawdziwy Redis, prawdziwy
+  Tor po obu stronach, backendy BLE / Wi-Fi Direct, modem
+  satelitarny, sprzęt radiowy/P25/SIP i audyt prawdziwego urządzenia
+  IoT pozostają nietestowane albo wymagają wstrzykniętego backendu,
+  tak jak zaznaczono przy poszczególnych wpisach.
+- Android to szkielet bez skompilowanego APK.
+- Brak przechodzenia przez NAT (brak STUN/TURN); tożsamość nadawcy
+  potwierdza znajomość hasła pary (brak forward secrecy), dlatego
+  zalecane jest osobne `passphrase_env` dla każdej pary; metadane
+  (adresy IP, czasy i rozmiary pakietów) są widoczne dla sieci.

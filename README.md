@@ -1,5 +1,7 @@
 # Dyskretny komunikator głosowy — prototyp w Pythonie
 
+[English version](README.en.md)
+
 Komunikator PTT (push-to-talk) dla osób, które **świadomie** używają mikrofonu
 oraz słuchawki/wkładki — na przykład słuchawki z przewodnictwem kostnym.
 Nie jest to urządzenie do nadawania dźwięku do cudzej głowy.
