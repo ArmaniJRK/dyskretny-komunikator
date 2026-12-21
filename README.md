@@ -1,4 +1,5 @@
 <img width="1080" height="2400" alt="1000061182" src="https://github.com/user-attachments/assets/7bd1f126-92b6-48e3-8a87-1679c51c8d7b" />
+
 # Dyskretny komunikator głosowy — prototyp w Pythonie
 
 [English version](README.en.md)
