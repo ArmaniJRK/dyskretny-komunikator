@@ -12,3 +12,4 @@ jobs:
       # importowane leniwie i nie jest potrzebne w CI.
       - run: pip install "cryptography>=42"
       - run: python -m unittest discover -s tests -v
+      - run: cd przypal && python -m unittest discover -s tests -v

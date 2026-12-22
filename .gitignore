@@ -8,6 +8,8 @@ address_book.json
 voice_profiles/
 .env
 *.wav
+# Wyjątek: prawdziwe nagranie psów Przypała ma być w repo.
+!przypal/barking_dogs_real.wav
 
 # Paczki
 *.zip

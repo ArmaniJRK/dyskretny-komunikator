@@ -21,6 +21,9 @@ call.
   The local copies of both projects have no commits, so the files
   were copied without Przypał's git history; private configuration
   (`config.json`, `*.local.json`) does not enter the repository.
+  The `przypal/barking_dogs_real.wav` recording has a `.gitignore`
+  exception (the root `*.wav` rule protects voice samples), and
+  GitHub and GitLab CI also run the Przypał tests.
 
 ## 2026-12-21
 

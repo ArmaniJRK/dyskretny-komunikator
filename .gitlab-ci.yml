@@ -7,3 +7,4 @@ testy:
     # importowane leniwie i nie jest potrzebne w CI.
     - pip install "cryptography>=42"
     - python -m unittest discover -s tests -v
+    - cd przypal && python -m unittest discover -s tests -v

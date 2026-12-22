@@ -20,7 +20,10 @@ połączenia przez odbiorcę.
   Dokumentacja Przypała: [`przypal/README.md`](przypal/README.md).
   Lokalne kopie obu projektów nie mają commitów, więc pliki zostały
   skopiowane bez historii gita Przypała; prywatna konfiguracja
-  (`config.json`, `*.local.json`) nie wchodzi do repo.
+  (`config.json`, `*.local.json`) nie wchodzi do repo. Nagranie
+  `przypal/barking_dogs_real.wav` ma wyjątek w `.gitignore`
+  (rootowe `*.wav` chroni próbki głosu), a CI GitHuba i GitLaba
+  uruchamia też testy Przypała.
 
 ## 2026-12-21
 
