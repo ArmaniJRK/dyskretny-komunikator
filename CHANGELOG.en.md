@@ -10,6 +10,18 @@ only with a friend from one's own address book, everyone defaults
 to disabled, and audio flows only after the receiver accepts the
 call.
 
+## 2026-12-22
+
+- **Przypał joined the communicator repository** as the `przypal/`
+  directory (proximity alerts for address-book users flagged with
+  dogs: barking from the direction of the approaching person,
+  growing louder from the alert distance down to 0 m, audible also
+  in do-not-disturb mode, mutable at any time).
+  Przypał documentation: [`przypal/README.md`](przypal/README.md).
+  The local copies of both projects have no commits, so the files
+  were copied without Przypał's git history; private configuration
+  (`config.json`, `*.local.json`) does not enter the repository.
+
 ## 2026-12-21
 
 - Armani's commit "symulator przypala" on his phone (Termux). The

@@ -10,6 +10,18 @@ wyłącznie ze znajomym z własnej książki adresowej, wszyscy domyślnie
 są wyłączeni (`disabled`), a audio płynie dopiero po akceptacji
 połączenia przez odbiorcę.
 
+## 2026-12-22
+
+- **Przypał dołączony do repo komunikatora** jako katalog `przypal/`
+  (powiadomienia o zbliżaniu się oznaczonych flagą psów użytkowników
+  z książki adresowej: szczekanie z kierunku nadchodzącej osoby,
+  coraz głośniej od dystansu powiadomienia do 0 m, słyszalne także
+  w trybie „nie przeszkadzać”, wyciszalne w każdej chwili).
+  Dokumentacja Przypała: [`przypal/README.md`](przypal/README.md).
+  Lokalne kopie obu projektów nie mają commitów, więc pliki zostały
+  skopiowane bez historii gita Przypała; prywatna konfiguracja
+  (`config.json`, `*.local.json`) nie wchodzi do repo.
+
 ## 2026-12-21
 
 - Commit Armaniego „symulator przypala” na jego telefonie (Termux).

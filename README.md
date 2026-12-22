@@ -1,5 +1,3 @@
-<img width="1080" height="2400" alt="1000061182" src="https://github.com/user-attachments/assets/7bd1f126-92b6-48e3-8a87-1679c51c8d7b" />
-
 # Dyskretny komunikator głosowy — prototyp w Pythonie
 
 [English version](README.en.md)
@@ -7,6 +5,13 @@
 Komunikator PTT (push-to-talk) dla osób, które **świadomie** używają mikrofonu
 oraz słuchawki/wkładki — na przykład słuchawki z przewodnictwem kostnym.
 Nie jest to urządzenie do nadawania dźwięku do cudzej głowy.
+
+## Przypał
+
+W katalogu [`przypal/`](przypal/README.md) znajduje się Przypał —
+powiadomienia o zbliżaniu się użytkowników oznaczonych flagą psów
+w książce adresowej (szczekanie z kierunku nadchodzącej osoby).
+Szczegóły: [`przypal/README.md`](przypal/README.md).
 
 ## Definicje
 

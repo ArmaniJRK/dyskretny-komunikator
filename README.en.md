@@ -7,6 +7,13 @@ a microphone and an earpiece — for example a bone-conduction
 headset. This is not a device for transmitting sound into someone
 else's head.
 
+## Przypał
+
+The [`przypal/`](przypal/README.md) directory contains Przypał —
+proximity alerts for address-book users flagged with dogs
+(barking from the direction of the approaching person).
+Details: [`przypal/README.md`](przypal/README.md).
+
 ## Definitions
 
 - **V2K (Voice to Skull)** — a term for the alleged transmission of

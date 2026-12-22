@@ -1,0 +1,27 @@
+{
+  "receiver": {
+    "display_name": "Armani",
+    "heading_deg": 0,
+    "id": "armani",
+    "latitude": 52.2297,
+    "longitude": 21.0122
+  },
+  "users": [
+    {
+      "alert_distance_m": 250,
+      "alert_sound": "barking_dogs",
+      "display_name": "Michał",
+      "id": "michal",
+      "location_sharing_consent": true,
+      "relation": "blocked",
+      "dog_flag": true
+    },
+    {
+      "alert_distance_m": null,
+      "display_name": "Bakita",
+      "id": "bakita",
+      "location_sharing_consent": true,
+      "relation": "friend"
+    }
+  ]
+}

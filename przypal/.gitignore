@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+*.zip
+
+# Prywatne dane — NIGDY nie wysylaj na GitHub/GitLab
+# Prawdziwa konfiguracja: dom, lokalizacje i ksiazka uzytkownikow.
+# W repo zostaje tylko config.example.json z przykladowymi danymi.
+config.json
+*.local.json
