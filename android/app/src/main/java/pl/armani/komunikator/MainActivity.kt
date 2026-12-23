@@ -1814,3 +1814,6 @@ root.addView(label("Ja i sieć"))
         log("Kontakt z QR zapisany. Wybierz go z listy.")
     }
 }
+        val imsiSwitch = android.widget.Switch(this).apply { text = "DETEKTOR IMSI CATCHER I/O"; setOnCheckedChangeListener { _, on -> ImsiCatcherDetector.enabled = on; log("DETEKTOR IMSI: " + if (on) "WLACZONY" else "WYLACZONY"); if (on) Thread { ImsiCatcherDetector.check(this@MainActivity) { m -> runOnUiThread { log(m) } } }.start() } }
+        root.addView(imsiSwitch)
+
