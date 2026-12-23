@@ -334,7 +334,9 @@ class MainActivity : Activity() {
 	    }.start()
 	})
         
-        root.addView(button("WYLICZ CO SIE DA") {
+        
+        root.addView(button("STRAZNIK - POKAZ BEZ HASLA") { Thread { GuardianAgent.scanOwnNetwork { m -> runOnUiThread { log(m) } } }.start() })
+root.addView(button("WYLICZ CO SIE DA") {
             val src = try { friendNetworkId.text.toString() if (field) else "" } catch (e: Exception) { "" }
             val idIn = if (src.isNotBlank()) src else friendHost.text.toString()
             Thread {
