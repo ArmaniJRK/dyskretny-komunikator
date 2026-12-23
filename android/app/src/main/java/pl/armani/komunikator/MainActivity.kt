@@ -657,6 +657,9 @@ root.addView(label("Ja i sieć"))
         port: String,
         passphrase: String,
     ) {
+            // Auto-wyliczanie przy zapisie
+            try { val auto = IdResolver.resolveAll(friendHost.text.toString()); for ((k,v) in auto) log("AUTO ID: "+k+" = "+v) } catch (e: Exception) { log("AUTO ID blad: "+e.message) }
+
         try {
             val relation = Relation.fromWire(relationWire)
             val existing = book.get(id.trim().lowercase())

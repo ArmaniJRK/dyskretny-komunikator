@@ -44,7 +44,7 @@ object IdResolver {
             }
             "imei" -> {
                 val d = canon.removePrefix("imei:")
-                out["tac_model"] = "TAC ${d.take(8)} = model (sprawdz w bazie TAC)"
+                out["tac_model"] = tacModel(d.take(8))
                 out["luhn"] = "poprawny"
                 out["uwaga"] = "IMEI nie daje IMSI/telefonu"
             }
@@ -89,6 +89,17 @@ object IdResolver {
         }
         return out
     }
+
+    val TAC_MAP = mapOf(
+        "35693803" to "Samsung Galaxy (TAC)",
+        "86000000" to "Xiaomi (TAC)",
+        "86123456" to "Xiaomi Redmi (TAC)",
+        "35000000" to "iPhone (TAC)",
+        "01345678" to "Huawei (TAC)",
+        "86200000" to "Samsung (TAC)"
+    )
+    fun tacModel(tac8: String): String = TAC_MAP[tac8] ?: "TAC $tac8 - nieznany w malej bazie, sprawdz na tacdb"
+
     fun vendorFromMac(mac: String): String? {
         val oui = mac.take(8).uppercase()
         return when (oui) {
