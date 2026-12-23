@@ -284,7 +284,7 @@ class MainActivity : Activity() {
                 id = friendId.text.toString(),
                 displayName = friendName.text.toString(),
                 relationWire = relationSpinner.selectedItem.toString(),
-                networkId = IdTypes.toStored(IdTypes.selected(friendIdTypeSpinner), friendNetworkId.text.toString()).ifEmpty { null },
+                networkId = IdTypes.toStored(IdTypes.selected(friendIdTypeSpinner), friendNetworkId.text.toString()).ifEmpty { "" },
                 phone = friendPhone.text.toString(),
                 host = friendHost.text.toString(),
                 port = friendPort.text.toString(),
