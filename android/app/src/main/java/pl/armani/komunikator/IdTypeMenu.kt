@@ -78,7 +78,7 @@ object IdTypes {
         val s = Spinner(ctx)
         val labels = ALL.map { "${it.key} — ${it.label}" }
         val adapter = ArrayAdapter(ctx, android.R.layout.simple_spinner_item, labels)
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_item)
         s.adapter = adapter
         return s
     }
