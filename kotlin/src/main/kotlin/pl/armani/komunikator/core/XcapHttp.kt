@@ -5,12 +5,12 @@ package pl.armani.komunikator.core
 // aplikacja android/ wyłącza ten plik ze źródeł i wstrzykuje
 // własny XcapTransport (np. HttpURLConnection/OkHttp).
 
-import java.net.URI
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
 import java.nio.charset.StandardCharsets
-import java.time.Duration
 
 /**
  * Transport HTTP przez java.net.http.HttpClient (JDK 11+, zero
@@ -20,36 +20,24 @@ import java.time.Duration
  * (desktop/testy). Wywoływany wyłącznie z jawnych operacji klienta.
  */
 class HttpXcapTransport : XcapTransport {
-
-    private val client: HttpClient = HttpClient.newBuilder()
-        .connectTimeout(Duration.ofSeconds(10))
-        .build()
-
-    override fun request(
-        method: String,
-        url: String,
-        headers: Map<String, String>,
-        body: String?,
-    ): XcapResponse {
-        val builder = HttpRequest.newBuilder()
-            .uri(URI.create(url))
-            .timeout(Duration.ofSeconds(30))
-        for ((name, value) in headers) builder.header(name, value)
-        val publisher = if (body != null) {
-            HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8)
-        } else {
-            HttpRequest.BodyPublishers.noBody()
+    override fun request(method: String, url: String, headers: Map<String, String>, body: String?): XcapResponse {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = method
+            connectTimeout = 10_000
+            readTimeout = 30_000
+            for ((n, v) in headers) setRequestProperty(n, v)
+            if (body != null) {
+                doOutput = true
+                setRequestProperty("Content-Type", "application/xml; charset=utf-8")
+                OutputStreamWriter(outputStream, StandardCharsets.UTF_8).use { it.write(body) }
+            }
         }
-        builder.method(method, publisher)
-        val response = client.send(
-            builder.build(),
-            HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8),
-        )
-        return XcapResponse(
-            status = response.statusCode(),
-            body = response.body() ?: "",
-            etag = response.headers().firstValue("etag").orElse(null),
-        )
+        val status = conn.responseCode
+        val stream = if (status in 200..299) conn.inputStream else conn.errorStream
+        val text = if (stream != null) BufferedReader(InputStreamReader(stream, StandardCharsets.UTF_8)).use { it.readText() } else ""
+        val etag = conn.getHeaderField("etag")
+        conn.disconnect()
+        return XcapResponse(status = status, body = text, etag = etag)
     }
 }
 

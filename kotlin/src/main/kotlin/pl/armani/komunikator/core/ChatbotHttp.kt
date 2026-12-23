@@ -19,12 +19,12 @@ package pl.armani.komunikator.core
 // Wywoływane wyłącznie z Chatbot.ask(), czyli po jawnym pytaniu
 // właściciela z tokenem zgody — nigdy w tle ani z inicjatywy bota.
 
-import java.net.URI
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
 import java.nio.charset.StandardCharsets
-import java.time.Duration
 
 /** Domyślny endpoint DeepSeek zgodny z OpenAI. */
 const val DEEPSEEK_DEFAULT_ENDPOINT: String =
@@ -50,25 +50,21 @@ private const val CHATBOT_SYSTEM_PROMPT: String =
 private typealias ChatbotHttpTransport =
     (url: String, headers: Map<String, String>, body: String) -> Pair<Int, String>
 
-private fun realHttpTransport(
-    timeoutSeconds: Long,
-): ChatbotHttpTransport = { url, headers, body ->
-    val client = HttpClient.newBuilder()
-        .connectTimeout(Duration.ofSeconds(10))
-        .build()
-    val builder = HttpRequest.newBuilder()
-        .uri(URI.create(url))
-        .timeout(Duration.ofSeconds(timeoutSeconds))
-        .header("Content-Type", "application/json")
-    for ((name, value) in headers) builder.header(name, value)
-    builder.POST(
-        HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8),
-    )
-    val response = client.send(
-        builder.build(),
-        HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8),
-    )
-    response.statusCode() to (response.body() ?: "")
+private fun realHttpTransport(timeoutSeconds: Long): ChatbotHttpTransport = { url, headers, body ->
+    val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+        requestMethod = "POST"
+        connectTimeout = 10_000
+        readTimeout = (timeoutSeconds * 1000).toInt()
+        doOutput = true
+        setRequestProperty("Content-Type", "application/json")
+        for ((n, v) in headers) setRequestProperty(n, v)
+    }
+    OutputStreamWriter(conn.outputStream, StandardCharsets.UTF_8).use { it.write(body) }
+    val status = conn.responseCode
+    val stream = if (status in 200..299) conn.inputStream else conn.errorStream
+    val text = if (stream != null) BufferedReader(InputStreamReader(stream, StandardCharsets.UTF_8)).use { it.readText() } else ""
+    conn.disconnect()
+    status to text
 }
 
 /** Escapowanie stringa do JSON (zero zależności, bez parsera JSON). */
