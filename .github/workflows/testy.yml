@@ -28,3 +28,15 @@ jobs:
       - uses: actions/checkout@v4
       # Port Rust: tylko biblioteka standardowa, testy offline.
       - run: cd rust && cargo test --offline
+  testy-kotlin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      # Rdzen Kotlin: zero zaleznosci, kompilacja samym kotlinc
+      # (wersja przypieta, apt ma za stary kotlin).
+      - run: curl -sL -o /tmp/kotlin.zip https://github.com/JetBrains/kotlin/releases/download/v2.0.21/kotlin-compiler-2.0.21.zip && unzip -q /tmp/kotlin.zip -d /tmp && echo "/tmp/kotlinc/bin" >> "$GITHUB_PATH"
+      - run: cd kotlin && ./run-tests.sh

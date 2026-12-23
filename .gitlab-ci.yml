@@ -22,3 +22,15 @@ testy-rust:
   script:
     # Port Rust: tylko biblioteka standardowa, testy offline.
     - cd rust && cargo test --offline
+
+testy-kotlin:
+  stage: test
+  image: eclipse-temurin:17-jdk
+  script:
+    # Rdzen Kotlin: zero zaleznosci, kompilacja samym kotlinc
+    # (wersja przypieta jak w GitHub Actions).
+    - apt-get update -qq && apt-get install -y -qq curl unzip
+    - curl -sL -o /tmp/kotlin.zip https://github.com/JetBrains/kotlin/releases/download/v2.0.21/kotlin-compiler-2.0.21.zip
+    - unzip -q /tmp/kotlin.zip -d /tmp
+    - export PATH="/tmp/kotlinc/bin:$PATH"
+    - cd kotlin && ./run-tests.sh

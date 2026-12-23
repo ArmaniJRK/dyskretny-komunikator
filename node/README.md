@@ -285,6 +285,28 @@ więcej (kryptografia sieciowa, GUI, ASR, Fish/Piper, Przypał).
 | `index.js` | `lib.rs` |
 | `test/core.test.js`, `test/parity.test.js` | `tests/core.rs`, `tests/parity.rs` |
 
+## Tabela Node2kotlin i Kotlin2node
+
+Czwarty język rdzenia to Kotlin (`kotlin/`, czysty JVM, zero
+zależności, współdzielony z aplikacją `android/`). Tabele
+Kotlin2py, Py2kotlin, Kotlin2rust, Rust2kotlin, Kotlin2node
+i Node2kotlin są w [`../kotlin/README.md`](../kotlin/README.md);
+tu skrót Node2kotlin (moduł w moduł, te same reguły i formaty
+kanoniczne ID; XCAP w Kotlinie synchroniczny z transportem
+wstrzykiwanym, książka toMap/fromMap zamiast toJSON/fromJSON):
+
+| Node (`node/src/`) | Kotlin (`kotlin/.../core/`) |
+|---|---|
+| `network-id.js` (katalog 41 typów) | `NetworkId.kt` |
+| `address-book.js` | `AddressBook.kt` |
+| `call.js` / `session.js` | `Call.kt` / `Session.kt` |
+| `thought.js` / `voice.js` | `Thought.kt` / `Voice.kt` |
+| `voice-delivery.js` | `VoiceDelivery.kt` |
+| `xcap.js: XcapClient` | `Xcap.kt: XcapClient` (+ `XcapHttp.kt` na JVM) |
+| `telemetry.js` | `Telemetry.kt` |
+| `transport.js` / `commands.js` / `main.js` | `Transport.kt` / `Commands.kt` / `Main.kt` |
+| `test/core.test.js`, `test/parity.test.js` | `test/CoreTest.kt` |
+
 ## Nieprzeportowane (jeszcze)
 
 - Kryptografia sieciowa i transport: AES-256-GCM, X25519,

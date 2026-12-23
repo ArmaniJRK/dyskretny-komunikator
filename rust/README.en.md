@@ -181,6 +181,29 @@ Python is the reference implementation and has more than the
 Rust core: network cryptography, UDP/Tor/Redis transport, GUI,
 ASR, real Fish/Piper, audio/Opus and Przypał (list below).
 
+## Rust2kotlin and Kotlin2rust tables
+
+The fourth core language is Kotlin (`kotlin/`, pure JVM, zero
+dependencies, shared with the `android/` app). The Kotlin2py,
+Py2kotlin, Kotlin2rust, Rust2kotlin, Kotlin2node and
+Node2kotlin tables live in
+[`../kotlin/README.en.md`](../kotlin/README.en.md); here is the
+Rust2kotlin short form (module for module, same rules and
+canonical ID formats; Kotlin additionally has an HTTP XCAP
+transport on JVM, Rust does not port it without crates):
+
+| Rust (`rust/src/`) | Kotlin (`kotlin/.../core/`) |
+|---|---|
+| `network_id.rs` (41-type catalog) | `NetworkId.kt` |
+| `address_book.rs` | `AddressBook.kt` |
+| `call.rs` / `session.rs` | `Call.kt` / `Session.kt` |
+| `thought.rs` / `voice.rs` | `Thought.kt` / `Voice.kt` |
+| `voice_delivery.rs` | `VoiceDelivery.kt` |
+| `xcap.rs: XcapClient` | `Xcap.kt: XcapClient` (+ `XcapHttp.kt` on JVM) |
+| `telemetry.rs` | `Telemetry.kt` |
+| `transport.rs` / `commands.rs` / `main.rs` | `Transport.kt` / `Commands.kt` / `Main.kt` |
+| `tests/core.rs`, `tests/parity.rs` | `test/CoreTest.kt` |
+
 ## Not ported (yet)
 
 - Network cryptography and transport: AES-256-GCM, X25519,

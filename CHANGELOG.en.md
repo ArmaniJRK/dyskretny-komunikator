@@ -12,6 +12,29 @@ call.
 
 ## 2026-12-23
 
+- **Kotlin as the fourth core language and the
+  Kotlin2py/Kotlin2rust/Kotlin2node translations and back**
+  (`kotlin/`, `android/`, READMEs): pure Kotlin/JVM, zero
+  dependencies, no Gradle (`kotlinc` compilation, tests via a
+  small own runner without JUnit) — the friend+enabled book,
+  the ID rule with the 41-type catalog and the same validation,
+  the session with audio after acceptance, the thought flow
+  with its queue, the receiver-switchable V2K/headphones
+  channel, text messages, the XCAP client (injected transport,
+  synchronous; HTTP only on JVM in `XcapHttp.kt`), allowlist
+  telemetry off by default, CLI demo commands. Why: a native
+  Android app without Termux — the core is shared with
+  `android/` through `sourceSets` (without `Main.kt` and
+  `XcapHttp.kt`), and the PTT skeleton uses the core book and
+  session. Twelve translation directions between Python, Rust,
+  Node and Kotlin: the six Kotlin ones in
+  `kotlin/README.en.md`, the summary table in the main README.
+  GitHub/GitLab CI gained a Kotlin job. Outside the core still
+  not ported: network cryptography, UDP/Tor/Redis transport,
+  GUI, ASR, real Fish/Piper/sherpa, audio/Opus, Przypał, the
+  OTLP exporter. The APK build is untested (no Android SDK in
+  the build environment).
+
 - **Piper binary backend for Android/Termux:
   sherpa-onnx** (`piper_tts.py`, `scripts/piper-android.py`,
   `--piper-backend` flags in `communicator.py` and

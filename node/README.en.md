@@ -292,6 +292,30 @@ Przypał).
 | `index.js` | `lib.rs` |
 | `test/core.test.js`, `test/parity.test.js` | `tests/core.rs`, `tests/parity.rs` |
 
+## Node2kotlin and Kotlin2node tables
+
+The fourth core language is Kotlin (`kotlin/`, pure JVM, zero
+dependencies, shared with the `android/` app). The Kotlin2py,
+Py2kotlin, Kotlin2rust, Rust2kotlin, Kotlin2node and
+Node2kotlin tables live in
+[`../kotlin/README.en.md`](../kotlin/README.en.md); here is the
+Node2kotlin short form (module for module, same rules and
+canonical ID formats; XCAP in Kotlin is synchronous with an
+injected transport, the book uses toMap/fromMap instead of
+toJSON/fromJSON):
+
+| Node (`node/src/`) | Kotlin (`kotlin/.../core/`) |
+|---|---|
+| `network-id.js` (41-type catalog) | `NetworkId.kt` |
+| `address-book.js` | `AddressBook.kt` |
+| `call.js` / `session.js` | `Call.kt` / `Session.kt` |
+| `thought.js` / `voice.js` | `Thought.kt` / `Voice.kt` |
+| `voice-delivery.js` | `VoiceDelivery.kt` |
+| `xcap.js: XcapClient` | `Xcap.kt: XcapClient` (+ `XcapHttp.kt` on JVM) |
+| `telemetry.js` | `Telemetry.kt` |
+| `transport.js` / `commands.js` / `main.js` | `Transport.kt` / `Commands.kt` / `Main.kt` |
+| `test/core.test.js`, `test/parity.test.js` | `test/CoreTest.kt` |
+
 ## Not ported (yet)
 
 - Network cryptography and transport: AES-256-GCM, X25519,

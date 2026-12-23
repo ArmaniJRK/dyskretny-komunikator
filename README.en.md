@@ -952,7 +952,7 @@ cryptography (AES-GCM, X25519), UDP/Tor/Redis transport, hardware
 audio, GUI and Android are not ported yet; the ported/not-ported
 list is in [`rust/README.en.md`](rust/README.en.md).
 
-## Node.js (the node/ directory) and translations between Python, Node and Rust
+## Node.js (the node/ directory) and translations between Python, Node, Rust and Kotlin
 
 The communicator core in Node.js in the separate
 [`node/`](node/README.en.md) directory: the address book
@@ -977,11 +977,43 @@ Network cryptography (AES-GCM, X25519), UDP/Tor/Redis
 transport, GUI, ASR, real Fish/Piper backends, hardware
 audio/Opus and Przypał are not ported to Node. The `js/`
 directory with GUI OpenTelemetry stays separate.
+## Kotlin (the kotlin/ directory) and the Android app
+
+The fourth core language: pure Kotlin/JVM in the separate
+[`kotlin/`](kotlin/README.en.md) directory, zero dependencies,
+no Gradle (plain `kotlinc` compilation). Why: a native Android
+app without Termux — the same core (friend+enabled book, the ID
+rule with the 41-type catalog, the session with audio after
+acceptance, the thought flow, the receiver-switchable
+V2K/headphones channel, the XCAP client, allowlist telemetry,
+CLI commands) runs on the JVM and is shared with the
+`android/` app through `sourceSets` in
+`android/app/build.gradle` (only the CLI demo `Main.kt` and
+`XcapHttp.kt` are excluded, because `java.net.http` does not
+exist on Android). The `android/` skeleton (PTT, UDP,
+AES-256-GCM) already uses the core book and session; the
+in-app book, ring with acceptance, Opus and Bluetooth remain
+to finish, and building the APK needs Android Studio/SDK.
+
+```sh
+cd kotlin && ./run-tests.sh   # core tests (no JUnit)
+./build.sh                    # CLI demo to build/komunikator-kotlin.jar
+java -Dfile.encoding=UTF-8 -jar build/komunikator-kotlin.jar ksiazka
+# on the phone in Termux: pkg install kotlin openjdk-17
+```
+
+The Kotlin2py, Py2kotlin, Kotlin2rust, Rust2kotlin,
+Kotlin2node and Node2kotlin tables are in
+[`kotlin/README.en.md`](kotlin/README.en.md). Network
+cryptography, UDP/Tor/Redis transport, GUI, ASR, real
+Fish/Piper/sherpa backends, hardware audio/Opus and Przypał
+are not ported to the Kotlin core.
+
 ### Core translations in every direction
 
-The communicator core exists in three languages (Python in the
-repo root, `node/`, `rust/`) and translations work both ways
-between every pair — six directions:
+The communicator core exists in four languages (Python in the
+repo root, `node/`, `rust/`, `kotlin/`) and translations work
+both ways between every pair — twelve directions:
 
 | Direction | From → to | Table location | Core status |
 |---|---|---|---|
@@ -991,6 +1023,12 @@ between every pair — six directions:
 | Node2rust | Node → Rust | [`node/README.en.md`](node/README.en.md) | module by module; Rust XCAP has no HTTP transport |
 | Py2rust | Python → Rust | [`rust/README.en.md`](rust/README.en.md) | book, 41 ID types, session, thoughts, channel, XCAP, telemetry, CLI |
 | Rust2py | Rust → Python | [`rust/README.en.md`](rust/README.en.md) | Python has the whole Rust core and more |
+| Kotlin2py | Kotlin → Python | [`kotlin/README.en.md`](kotlin/README.en.md) | Python has the whole Kotlin core and more |
+| Py2kotlin | Python → Kotlin | [`kotlin/README.en.md`](kotlin/README.en.md) | book, 41 ID types, session, thoughts, channel, XCAP, telemetry, CLI |
+| Kotlin2rust | Kotlin → Rust | [`kotlin/README.en.md`](kotlin/README.en.md) | module by module; Rust XCAP has no HTTP transport |
+| Rust2kotlin | Rust → Kotlin | [`kotlin/README.en.md`](kotlin/README.en.md) | module by module, same rules |
+| Kotlin2node | Kotlin → Node | [`kotlin/README.en.md`](kotlin/README.en.md) | module by module; Node XCAP async, Kotlin synchronous |
+| Node2kotlin | Node → Kotlin | [`kotlin/README.en.md`](kotlin/README.en.md) | module by module, same rules |
 
 Core parity (2026-12-23): the friend+enabled book, the ID rule
 (network address primary like a pager, phone alternative, the
@@ -998,8 +1036,8 @@ Core parity (2026-12-23): the friend+enabled book, the ID rule
 audio after acceptance, the thought flow with its queue and
 the receiver-switchable V2K/headphones channel, text messages
 to friends, CLI commands, the XCAP client and allowlist
-telemetry are in all three languages. Outside the core and not
-ported to Node/Rust: network cryptography (AES-GCM, X25519),
+telemetry are in all four languages. Outside the core and not
+ported to Node/Rust/Kotlin: network cryptography (AES-GCM, X25519),
 UDP/Tor/Redis transport, GUI, ASR, real Fish/Piper backends,
 hardware audio/Opus, Przypał, plus the telemetry OTLP exporter
 and the Rust XCAP HTTP transport (no crates). This is not 1:1

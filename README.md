@@ -910,7 +910,7 @@ sprzętowe, GUI i Android nie są jeszcze przeportowane; lista
 przeportowane/nieprzeportowane jest w
 [`rust/README.md`](rust/README.md).
 
-## Node.js (katalog node/) i tłumaczenia między Pythonem, Node i Rustem
+## Node.js (katalog node/) i tłumaczenia między Pythonem, Node, Rustem i Kotlinem
 
 Rdzeń komunikatora w Node.js w osobnym katalogu
 [`node/`](node/README.md): książka adresowa (friend+enabled),
@@ -934,11 +934,42 @@ w [`rust/README.md`](rust/README.md). Kryptografia sieciowa
 backendy Fish/Piper, audio sprzętowe/Opus i Przypał nie są
 przeportowane do Node. Katalog `js/` z telemetrią
 OpenTelemetry GUI zostaje osobno.
+## Kotlin (katalog kotlin/) i aplikacja Android
+
+Czwarty język rdzenia: czysty Kotlin/JVM w osobnym katalogu
+[`kotlin/`](kotlin/README.md), zero zależności, bez Gradle
+(sama kompilacja `kotlinc`). Po co: natywna aplikacja Android
+bez Termuxa — ten sam rdzeń (książka friend+enabled, reguła ID
+z katalogiem 41 typów, sesja z audio po akceptacji, przepływ
+myśli, kanał V2K/słuchawki wyłączalny przez odbiorcę, klient
+XCAP, telemetria z białą listą, komendy CLI) działa na JVM
+i jest współdzielony z aplikacją `android/` przez `sourceSets`
+w `android/app/build.gradle` (wyłączone tylko CLI demo `Main.kt`
+i `XcapHttp.kt`, bo `java.net.http` nie istnieje na Androidzie).
+Szkielet `android/` (PTT, UDP, AES-256-GCM) korzysta już
+z książki i sesji rdzenia; książka w aplikacji, dzwonek
+z akceptacją, Opus i Bluetooth są do dokończenia, a budowa APK
+wymaga Android Studio/SDK.
+
+```sh
+cd kotlin && ./run-tests.sh   # testy rdzenia (bez JUnit)
+./build.sh                    # CLI demo do build/komunikator-kotlin.jar
+java -Dfile.encoding=UTF-8 -jar build/komunikator-kotlin.jar ksiazka
+# na telefonie w Termuxie: pkg install kotlin openjdk-17
+```
+
+Tabele Kotlin2py, Py2kotlin, Kotlin2rust, Rust2kotlin,
+Kotlin2node i Node2kotlin są w
+[`kotlin/README.md`](kotlin/README.md). Kryptografia sieciowa,
+transport UDP/Tor/Redis, GUI, ASR, prawdziwe backendy
+Fish/Piper/sherpa, audio sprzętowe/Opus i Przypał nie są
+przeportowane do rdzenia Kotlina.
+
 ### Tłumaczenia rdzenia we wszystkich kierunkach
 
-Rdzeń komunikatora istnieje w trzech językach (Python w roocie
-repo, `node/`, `rust/`) i tłumaczenia działają w obie strony
-między każdą parą — sześć kierunków:
+Rdzeń komunikatora istnieje w czterech językach (Python
+w roocie repo, `node/`, `rust/`, `kotlin/`) i tłumaczenia
+działają w obie strony między każdą parą — dwanaście kierunków:
 
 | Kierunek | Skąd → dokąd | Gdzie tabela | Status rdzenia |
 |---|---|---|---|
@@ -948,6 +979,12 @@ między każdą parą — sześć kierunków:
 | Node2rust | Node → Rust | [`node/README.md`](node/README.md) | moduł w moduł; XCAP w Rust bez transportu HTTP |
 | Py2rust | Python → Rust | [`rust/README.md`](rust/README.md) | książka, ID 41 typów, sesja, myśli, kanał, XCAP, telemetria, CLI |
 | Rust2py | Rust → Python | [`rust/README.md`](rust/README.md) | Python ma cały rdzeń Rust i więcej |
+| Kotlin2py | Kotlin → Python | [`kotlin/README.md`](kotlin/README.md) | Python ma cały rdzeń Kotlina i więcej |
+| Py2kotlin | Python → Kotlin | [`kotlin/README.md`](kotlin/README.md) | książka, ID 41 typów, sesja, myśli, kanał, XCAP, telemetria, CLI |
+| Kotlin2rust | Kotlin → Rust | [`kotlin/README.md`](kotlin/README.md) | moduł w moduł; XCAP w Rust bez transportu HTTP |
+| Rust2kotlin | Rust → Kotlin | [`kotlin/README.md`](kotlin/README.md) | moduł w moduł, te same reguły |
+| Kotlin2node | Kotlin → Node | [`kotlin/README.md`](kotlin/README.md) | moduł w moduł; XCAP Node async, Kotlin synchroniczny |
+| Node2kotlin | Node → Kotlin | [`kotlin/README.md`](kotlin/README.md) | moduł w moduł, te same reguły |
 
 Parzystość rdzenia (2026-12-23): książka friend+enabled, reguła
 ID (adres sieciowy podstawowy jak pager, telefon alternatywny,
@@ -955,8 +992,8 @@ katalog 41 typów z tą samą walidacją), sesja z audio po
 akceptacji, przepływ myśli z kolejką i kanałem V2K/słuchawki
 wyłączalnym przez odbiorcę, wiadomości tekstowe do znajomych,
 komendy CLI, klient XCAP i telemetria z białą listą są we
-wszystkich trzech językach. Poza rdzeniem i nieprzeportowane
-do Node/Rust: kryptografia sieciowa (AES-GCM, X25519), transport
+wszystkich czterech językach. Poza rdzeniem i nieprzeportowane
+do Node/Rust/Kotlina: kryptografia sieciowa (AES-GCM, X25519), transport
 UDP/Tor/Redis, GUI, ASR, prawdziwe backendy Fish/Piper,
 audio sprzętowe/Opus, Przypał oraz eksporter OTLP telemetrii
 i transport HTTP XCAP w Rust (bez crates). To nie jest

@@ -12,6 +12,28 @@ połączenia przez odbiorcę.
 
 ## 2026-12-23
 
+- **Kotlin jako czwarty język rdzenia i tłumaczenia
+  Kotlin2py/Kotlin2rust/Kotlin2node oraz odwrotnie**
+  (`kotlin/`, `android/`, README): czysty Kotlin/JVM, zero
+  zależności, bez Gradle (kompilacja `kotlinc`, testy własnym
+  runnerem bez JUnit) — książka friend+enabled, reguła ID
+  z katalogiem 41 typów i tą samą walidacją, sesja z audio po
+  akceptacji, przepływ myśli z kolejką, kanał V2K/słuchawki
+  wyłączalny przez odbiorcę, wiadomości tekstowe, klient XCAP
+  (transport wstrzykiwany, synchroniczny; HTTP tylko na JVM
+  w `XcapHttp.kt`), telemetria z białą listą domyślnie
+  wyłączona, komendy CLI demo. Po co: natywna aplikacja
+  Android bez Termuxa — rdzeń współdzielony z `android/`
+  przez `sourceSets` (bez `Main.kt` i `XcapHttp.kt`), szkielet
+  PTT korzysta z książki i sesji rdzenia. Tabele dwunastu
+  kierunków tłumaczeń między Python, Rust, Node i Kotlin:
+  sześć z Kotlinem w `kotlin/README.md`, zbiorcza w głównym
+  README. CI GitHub/GitLab dostały job Kotlina. Poza rdzeniem
+  dalej nieprzeportowane: kryptografia sieciowa, transport
+  UDP/Tor/Redis, GUI, ASR, prawdziwe Fish/Piper/sherpa,
+  audio/Opus, Przypał, eksporter OTLP. Budowa APK
+  nieprzetestowana (brak Android SDK w środowisku budowy).
+
 - **Backend binarny Pipera pod Androida/Termuxa:
   sherpa-onnx** (`piper_tts.py`, `scripts/piper-android.py`,
   flagi `--piper-backend` w `communicator.py` i `gui.py`):

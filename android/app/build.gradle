@@ -12,6 +12,21 @@ android {
         versionCode 1
         versionName '0.1'
     }
+    sourceSets {
+        main {
+            // Czysty rdzeń Kotlin (katalog kotlin/ w roocie repo)
+            // jest współdzielony z wersją JVM: te same reguły
+            // friend+enabled, ID, sesja, myśli, kanał V2K/słuchawki.
+            // Wyłączone: Main.kt (CLI demo JVM) i XcapHttp.kt
+            // (java.net.http nie istnieje na Androidzie; aplikacja
+            // wstrzykuje własny XcapTransport).
+            java {
+                srcDirs += '../../kotlin/src/main/kotlin'
+                exclude '**/core/Main.kt'
+                exclude '**/core/XcapHttp.kt'
+            }
+        }
+    }
 }
 dependencies {
     implementation 'androidx.appcompat:appcompat:1.7.0'

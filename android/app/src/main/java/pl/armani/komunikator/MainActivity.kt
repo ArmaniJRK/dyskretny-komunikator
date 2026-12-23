@@ -22,6 +22,10 @@ import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
+import pl.armani.komunikator.core.AddressBook
+import pl.armani.komunikator.core.Relation
+import pl.armani.komunikator.core.Session
+import pl.armani.komunikator.core.User
 
 /**
  * Dyskretny komunikator PTT na Androida (szkielet zgodny z protokołem
@@ -44,6 +48,30 @@ class MainActivity : AppCompatActivity() {
     private val passphrase = "" // sekret pary z parowania X25519
     private val selfId = "armani"
     private val selfNetworkId = "" // MAC chipa / stały adres IP
+
+    // Rdzeń Kotlin (katalog kotlin/, pakiet pl.armani.komunikator.core,
+    // współdzielony z wersją JVM przez sourceSets w app/build.gradle):
+    // książka adresowa friend+enabled i sesja z audio dopiero po
+    // akceptacji. Docelowo książka wczytywana z pliku aplikacji,
+    // a transport UDP/AES-GCM poniżej podłączony pod Session.
+    private val addressBook: AddressBook by lazy {
+        AddressBook(
+            User(
+                id = selfId,
+                displayName = "Armani",
+                relation = Relation.SELF,
+                enabled = true,
+                networkId = selfNetworkId.ifEmpty { null },
+            ),
+        )
+    }
+
+    // Sesja tworzona dopiero dla znajomego z książki (requireFriend
+    // w konstruktorze Session odrzuca obcego/kontakt/disabled).
+    private var coreSession: Session? = null
+
+    private fun openCoreSession(peerId: String): Session =
+        Session(addressBook, peerId).also { coreSession = it }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
