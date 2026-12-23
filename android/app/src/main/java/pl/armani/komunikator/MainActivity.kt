@@ -328,7 +328,7 @@ class MainActivity : Activity() {
         selfIdField.setText(book.selfUser.id)
         selfNameField.setText(book.selfUser.displayName)
         selfNetworkField.setText(IdTypes.stripPrefix(book.selfUser.networkId))
-        IdTypes.select(selfIdTypeSpinner, IdTypes.fromStored(book.selfUser.networkId).key)
+        IdTypes.select(selfIdTypeSpinner, IdTypes.fromStored(book.selfUser.networkId))
         listenPortField.setText(settings.listenPort.toString())
         root.addView(selfIdField)
         root.addView(selfNameField)
