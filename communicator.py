@@ -4328,6 +4328,12 @@ def main(argv: list[str] | None = None) -> int:
                              "piper (tylko Piper-klon, bez chmury) "
                              "albo system (tylko tekst + TTS "
                              "systemowy); też COMMUNICATOR_TTS")
+    parser.add_argument("--piper-backend",
+                        choices=["auto", "piper", "sherpa"],
+                        default=None,
+                        help="binarny backend Pipera: auto, piper "
+                             "albo sherpa (sherpa-onnx, Android/"
+                             "Termux); tez COMMUNICATOR_PIPER_BACKEND")
     parser.add_argument("--piper-bin",
                         help="ścieżka binarki piper (domyślnie: "
                              "piper z PATH albo "
@@ -4879,8 +4885,10 @@ def main(argv: list[str] | None = None) -> int:
             telemetry=telemetry,
             tts=args.tts,
             piper_tts=PiperTTS.from_env(
-                binary=args.piper_bin, model=args.piper_model)
-            if (args.piper_bin or args.piper_model) else None,
+                binary=args.piper_bin, model=args.piper_model,
+                backend=args.piper_backend)
+            if (args.piper_bin or args.piper_model
+                or args.piper_backend) else None,
         )
     except (PermissionError, ValueError) as exc:
         raise SystemExit(str(exc)) from exc

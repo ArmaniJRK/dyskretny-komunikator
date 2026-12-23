@@ -645,6 +645,12 @@ def main(argv=None) -> int:
                         help="backend syntezy myśli/powiedz: auto "
                              "(Piper-klon -> Fish -> system), "
                              "piper albo system")
+    parser.add_argument("--piper-backend",
+                        choices=["auto", "piper", "sherpa"],
+                        default=None,
+                        help="binarny backend Pipera: auto, piper "
+                             "albo sherpa (sherpa-onnx, Android/"
+                             "Termux); tez COMMUNICATOR_PIPER_BACKEND")
     parser.add_argument("--piper-bin",
                         help="ścieżka binarki piper")
     parser.add_argument("--piper-model",
@@ -666,8 +672,10 @@ def main(argv=None) -> int:
         listen_port=args.listen_port, dnd=args.dnd,
         telemetry=telemetry, tts=args.tts,
         piper_tts=PiperTTS.from_env(binary=args.piper_bin,
-                                    model=args.piper_model)
-        if (args.piper_bin or args.piper_model) else None)
+                                    model=args.piper_model,
+                                    backend=args.piper_backend)
+        if (args.piper_bin or args.piper_model
+                or args.piper_backend) else None)
     if args.user:
         backend.ensure_session(args.user)
     server = serve(backend, port=args.port)

@@ -840,10 +840,49 @@ and is explicitly **not the user's cloned voice**.
 Installing Piper: the PyPI package `piper-tts`
 (`requirements-piper.txt`, version 1.9.2; wheels for
 Windows/macOS/Linux glibc, no Android/Termux wheel) or a
-binary from the Piper project. On the phone in Termux the
-backend works only with a binary built for that environment;
-without one the path falls back to Fish/system/text — this
-is not tested on the G54.
+binary from the Piper project.
+
+**Binary backend for Android/Termux (sherpa-onnx).** The
+original piper binary does not exist for Android, and a
+Linux glibc arm64 binary will not run on Android.
+sherpa-onnx (k2-fsa, Apache-2.0) ships ready Termux
+aarch64 binaries: the
+`sherpa-onnx-v1.13.8-android-aarch64-termux-static.tar.bz2`
+package from the official GitHub releases contains
+`bin/sherpa-onnx-offline-tts`, which synthesizes Piper
+VITS models offline with `tokens.txt` and an
+`espeak-ng-data` directory. v1.13.8 is deliberate:
+sherpa-onnx v2.x removed espeak-ng, and a Piper model
+needs its phonemization. The installer
+`scripts/piper-android.py` downloads the package and
+`espeak-ng-data.tar.bz2` from the official k2-fsa releases
+into a user directory outside the repo
+(`~/.local/share/komunikator/sherpa-onnx`), prepares a
+copy of the private model for sherpa-onnx (metadata in a
+`.sherpa.onnx` copy plus `tokens.txt` from `.onnx.json`,
+original untouched) and tests synthesis to WAV. It
+downloads no voice models. On the G54 in Termux:
+
+```sh
+python3 scripts/piper-android.py --dry-run
+python3 scripts/piper-android.py --model $HOME/voice_models/armani-klon.onnx
+export COMMUNICATOR_PIPER_BACKEND=sherpa
+export COMMUNICATOR_SHERPA_BIN=$HOME/.local/share/komunikator/sherpa-onnx/bin/sherpa-onnx-offline-tts
+export COMMUNICATOR_ESPEAK_DATA_DIR=$HOME/.local/share/komunikator/sherpa-onnx/espeak-ng-data
+export COMMUNICATOR_PIPER_MODEL=$HOME/voice_models/armani-klon.sherpa.onnx
+export COMMUNICATOR_PIPER_TOKENS=$HOME/voice_models/tokens.txt
+python communicator.py --user bakita --tts piper
+```
+
+The backend is chosen with `--piper-backend auto|piper|sherpa`
+or `COMMUNICATOR_PIPER_BACKEND`; in `auto` mode without a
+piper binary the communicator takes sherpa-onnx from PATH
+or the installer directory by itself. Synthesis order and
+rules unchanged. Honestly: tested here with a fake
+sherpa-onnx binary, model preparation and installer
+dry-run; the real binary on the G54 and clone quality are
+not tested yet. Without a binary the path falls back to
+Fish/system/text.
 
 ## Thoughts as text and the receiver's voice channel (V2K / headphones)
 

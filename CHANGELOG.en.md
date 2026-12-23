@@ -12,6 +12,29 @@ call.
 
 ## 2026-12-23
 
+- **Piper binary backend for Android/Termux:
+  sherpa-onnx** (`piper_tts.py`, `scripts/piper-android.py`,
+  `--piper-backend` flags in `communicator.py` and
+  `gui.py`): the original piper binary does not exist for
+  Android (no piper-tts wheel, a glibc binary will not
+  run), so the offline cloned-voice model is synthesized
+  by the ready `sherpa-onnx-offline-tts` binary from the
+  `sherpa-onnx-v1.13.8-android-aarch64-termux-static`
+  package (k2-fsa, Apache-2.0; v1.x deliberately, because
+  v2.x removed the espeak-ng a Piper model needs). The
+  installer downloads the package and `espeak-ng-data`
+  from the official releases into a user directory outside
+  the repo, prepares a copy of the private model (sherpa
+  metadata in a `.sherpa.onnx` copy plus `tokens.txt` from
+  `.onnx.json`, original untouched, model never in the
+  repo/packages), tests synthesis to WAV and prints the
+  environment variables; `--dry-run` downloads nothing.
+  The `auto` backend takes sherpa-onnx by itself when no
+  piper binary exists; synthesis order, friend+accept
+  rules and content-free telemetry unchanged. Tests use a
+  fake sherpa binary; the real binary on the G54 is
+  untested.
+
 - **Reverse translations Node2py, Node2rust, Py2rust and Rust2py
   and core parity** (`node/`, `rust/`, READMEs): a core audit
   across the three languages and the gaps filled — the ID type

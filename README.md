@@ -800,10 +800,47 @@ i wyraźnie **nie jest sklonowanym głosem użytkownika**.
 Instalacja Pipera: pakiet PyPI `piper-tts`
 (`requirements-piper.txt`, wersja 1.9.2; koła na
 Windows/macOS/Linux glibc, brak koła na Androida/Termuxa)
-albo binarka z projektu Piper. Na telefonie w Termuxie
-backend zadziała tylko z binarką zbudowaną pod to
-środowisko; bez niej tor spada na Fish/system/tekst —
-to nie jest przetestowane na G54.
+albo binarka z projektu Piper.
+
+**Backend binarny pod Androida/Termuxa (sherpa-onnx).**
+Oryginalna binarka piper nie istnieje pod Androida, a
+binarka Linux glibc arm64 nie ruszy na Androidzie. Gotowe
+binaria pod Termuxa aarch64 ma sherpa-onnx (k2-fsa,
+Apache-2.0): pakiet
+`sherpa-onnx-v1.13.8-android-aarch64-termux-static.tar.bz2`
+z oficjalnych wydań GitHub zawiera
+`bin/sherpa-onnx-offline-tts`, który syntetyzuje modele
+Piper VITS offline z `tokens.txt` i katalogiem
+`espeak-ng-data`. Wersja v1.13.8 jest celowa: sherpa-onnx
+v2.x usunął espeak-ng, a model Pipera potrzebuje jego
+fonemizacji. Instalator `scripts/piper-android.py`
+pobiera pakiet i `espeak-ng-data.tar.bz2` z oficjalnych
+wydań k2-fsa do katalogu użytkownika poza repo
+(`~/.local/share/komunikator/sherpa-onnx`), przygotowuje
+kopię prywatnego modelu dla sherpa-onnx (metadane w kopii
+`.sherpa.onnx` + `tokens.txt` z `.onnx.json`, oryginał bez
+zmian) i testuje syntezę do WAV. Żadnych modeli głosu nie
+pobiera. Na G54 w Termuxie:
+
+```sh
+python3 scripts/piper-android.py --dry-run
+python3 scripts/piper-android.py --model $HOME/voice_models/armani-klon.onnx
+export COMMUNICATOR_PIPER_BACKEND=sherpa
+export COMMUNICATOR_SHERPA_BIN=$HOME/.local/share/komunikator/sherpa-onnx/bin/sherpa-onnx-offline-tts
+export COMMUNICATOR_ESPEAK_DATA_DIR=$HOME/.local/share/komunikator/sherpa-onnx/espeak-ng-data
+export COMMUNICATOR_PIPER_MODEL=$HOME/voice_models/armani-klon.sherpa.onnx
+export COMMUNICATOR_PIPER_TOKENS=$HOME/voice_models/tokens.txt
+python communicator.py --user bakita --tts piper
+```
+
+Backend wybiera się flagą `--piper-backend auto|piper|sherpa`
+albo zmienną `COMMUNICATOR_PIPER_BACKEND`; w trybie `auto`
+bez binarki piper komunikator sam bierze sherpa-onnx z PATH
+albo katalogu instalatora. Kolejność syntezy i reguły bez
+zmian. Uczciwie: tutaj przetestowano fałszywą binarkę
+sherpa-onnx, przygotowanie modelu i dry-run instalatora;
+prawdziwa binarka na G54 i jakość klonu nie są jeszcze
+przetestowane. Bez binarki tor spada na Fish/system/tekst.
 
 ## Myśli jako tekst i kanał głosu odbiorcy (V2K / słuchawki)
 
