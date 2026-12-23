@@ -1,4 +1,7 @@
 package pl.armani.komunikator
+import com.google.zxing.integration.android.IntentIntegrator
+import android.widget.ImageView
+import android.app.AlertDialog
 
 import android.Manifest
 import android.content.Intent
@@ -279,6 +282,9 @@ class MainActivity : Activity() {
         root.addView(friendHost)
         root.addView(friendPort)
         root.addView(friendPassphrase)
+        root.addView(button("GENERUJ SEKRET (kontakt)") { friendPassphrase.setText(generatePairSecret()) })
+        root.addView(button("POKAZ MOJ QR") { showMyQr() })
+        root.addView(button("SKANUJ QR ZNAJOMEGO") { IntentIntegrator(this).setDesiredBarcodeFormats(IntentIntegrator.QR_CODE).setPrompt("Zeskanuj QR znajomego").initiateScan() })
         root.addView(button("Dodaj / zapisz kontakt (domyślnie disabled)") {
             saveContact(
                 id = friendId.text.toString(),
@@ -328,7 +334,11 @@ class MainActivity : Activity() {
         root.addView(selfNameField)
         root.addView(selfNetworkField)
         root.addView(selfIdTypeSpinner)
+        val selfPassphrase = field("moj sekret pary (generuj, pokaz w QR)", password = true)
         root.addView(listenPortField)
+        root.addView(selfPassphrase)
+        root.addView(button("GENERUJ MOJ SEKRET") { selfPassphrase.setText(generatePairSecret()); selfPassphraseField = selfPassphrase })
+        root.addView(button("POKAZ MOJ QR 2") { showMyQr() })
         root.addView(button("Zapisz moje dane (port działa po restarcie)") {
             saveSelf(
                 selfIdField.text.toString(),
@@ -1747,5 +1757,24 @@ class MainActivity : Activity() {
 
     companion object {
         private const val PERMISSION_REQUEST: Int = 1
+    }
+
+    private var selfPassphraseField: android.widget.EditText? = null
+    private fun showMyQr() {
+        val secret = try { selfPassphraseField?.text.toString() } catch (e: Exception) { "" }
+        val useSecret = if (secret.length >= 12) secret else generatePairSecret()
+        val payload = buildPairQrPayload(book.selfUser.id, book.selfUser.displayName, book.selfUser.networkId, settings.listenPort.toString(), useSecret, IdTypes.fromStored(book.selfUser.networkId))
+        val img = ImageView(this).apply { setImageBitmap(qrBitmap(payload, 640)); setPadding(32,32,32,32) }
+        AlertDialog.Builder(this).setTitle("Moj QR parowania").setView(img).setPositiveButton("ZAMKNIJ", null).show()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val res = IntentIntegrator.parseActivityResult(requestCode, resultCode, data) ?: return
+        val parsed = res.contents?.let { parsePairQrPayload(it) } ?: run { log("QR nie jest kodem parowania."); return }
+        log("Zeskanowano QR: id=" + (parsed["id"] ?: ""))
+        saveContact(id = parsed["id"] ?: "", displayName = parsed["name"] ?: "", relationWire = "friend", networkId = parsed["ip"] ?: "", phone = "", host = parsed["ip"] ?: "", port = parsed["port"] ?: "5005", passphrase = parsed["secret"] ?: "")
+        log("Kontakt z QR zapisany. Wybierz go z listy.")
     }
 }
