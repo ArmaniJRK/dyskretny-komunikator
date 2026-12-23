@@ -259,7 +259,7 @@ class MainActivity : Activity() {
         val relationSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(
                 this@MainActivity,
-                android.R.layout.simple_spinner_dropdown_item,
+                android.R.layout.simple_spinner_item,
                 listOf("friend", "acquaintance", "blocked"),
             )
         }
@@ -430,7 +430,7 @@ class MainActivity : Activity() {
         val routeSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(
                 this@MainActivity,
-                android.R.layout.simple_spinner_dropdown_item,
+                android.R.layout.simple_spinner_item,
                 AudioRoute.entries.map { it.labelPl },
             )
             setSelection(
