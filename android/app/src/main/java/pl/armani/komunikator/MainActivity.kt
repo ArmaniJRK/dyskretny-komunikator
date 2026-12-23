@@ -333,7 +333,19 @@ class MainActivity : Activity() {
 	        )
 	    }.start()
 	})
-        root.addView(label("Ja i sieć"))
+        
+        root.addView(button("WYLICZ CO SIE DA") {
+            val src = try { friendNetworkId.text.toString() if (field) else "" } catch (e: Exception) { "" }
+            val idIn = if (src.isNotBlank()) src else friendHost.text.toString()
+            Thread {
+                val res = IdResolver.resolveAll(idIn)
+                runOnUiThread {
+                    for ((k, v) in res) log("ID: " + k + " = " + v)
+                    log("Wyliczono z: " + idIn)
+                }
+            }.start()
+        })
+root.addView(label("Ja i sieć"))
         val selfIdField = field("moje id")
         val selfNameField = field("moja nazwa")
         val selfNetworkField = field("mój adres sieciowy / networkId")
