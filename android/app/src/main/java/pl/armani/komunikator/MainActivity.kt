@@ -1,7 +1,6 @@
 package pl.armani.komunikator
 import android.widget.ImageView
 import android.app.AlertDialog
-
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -271,7 +270,7 @@ class MainActivity : Activity() {
         }
         val friendPassphrase = field(
             "sekret pary (min. 12 znaków, z parowania)", password = true,
-        )
+	)
         root.addView(friendId)
         root.addView(friendName)
         root.addView(relationSpinner)
@@ -316,6 +315,24 @@ class MainActivity : Activity() {
                 "sekret pary (puste = bez zmiany zapisanego)"
         })
 
+	root.addView(button("SKANUJ SIEĆ (NMAP)") {
+	    log("Skanowanie LAN...")
+	    Thread {
+	        NetworkScanner.scanLan(
+	            onFound = { d ->
+	                runOnUiThread {
+	                    log("Znaleziono: ${d.ip} MAC=${d.mac ?: "?"} host=${d.hostname ?: "?"} porty=${d.openPorts}")
+	                    // auto-zapis: jak ma port 5005, to pewnie nasz komunikator
+	                    if (d.openPorts.contains(5005)) {
+	                        saveContact(id = d.ip, displayName = d.hostname ?: d.ip, relationWire = "friend", networkId = d.mac?.let { "mac:" + it } ?: d.ip, phone = "", host = d.ip, port = "5005", passphrase = "")
+	                        log("Auto-dodano kontakt z IP ${d.ip} MAC=${d.mac}")
+	                    }
+	                }
+	            },
+	            onDone = { runOnUiThread { log("Skan sieci zakończony.") } }
+	        )
+	    }.start()
+	})
         root.addView(label("Ja i sieć"))
         val selfIdField = field("moje id")
         val selfNameField = field("moja nazwa")
@@ -1774,7 +1791,7 @@ class MainActivity : Activity() {
         val contents = if (resultCode == RESULT_OK) data?.getStringExtra("SCAN_RESULT") else null
         val parsed = contents?.let { parsePairQrPayload(it) } ?: run { log("QR nie jest kodem parowania."); return }
         log("Zeskanowano QR: id=" + (parsed["id"] ?: ""))
-        saveContact(id = parsed["id"] ?: "", displayName = parsed["name"] ?: "", relationWire = "friend", networkId = parsed["ip"] ?: "", phone = "", host = parsed["ip"] ?: "", port = parsed["port"] ?: "5005", passphrase = parsed["secret"] ?: "")
+        saveContact(id = parsed["id"] ?: "", displayName = parsed["name"] ?: "", relationWire = "friend", networkId = run { val ipQ = parsed["ip"] ?: ""; val macQ = try { NetworkResolver.resolve(ipQ).mac } catch (e: Exception) { null }; if (macQ != null) "mac:" + macQ else ipQ }, phone = "", host = parsed["ip"] ?: "", port = parsed["port"] ?: "5005", passphrase = parsed["secret"] ?: "")
         log("Kontakt z QR zapisany. Wybierz go z listy.")
     }
 }
