@@ -16,3 +16,6 @@ voice_profiles/
 voice_samples/
 .communicator-session.json
 pairing_key.json
+
+# Build portu Rust
+rust/target/

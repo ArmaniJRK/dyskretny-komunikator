@@ -377,6 +377,35 @@ class GuiBackend:
                     return "Brak sesji — najpierw połącz się ze znajomym."
                 self.session.send_text_message(parsed.text or "")
                 return "Wysłano wiadomość głosową/tekstową."
+            if command == "thought":
+                if self.session is None:
+                    return ("Brak sesji — najpierw wybierz znajomego "
+                            "przyciskiem Połącz albo 💬 Napisz.")
+                try:
+                    delivery = self.session.send_thought(
+                        parsed.text or "")
+                except (PermissionError, RuntimeError,
+                        ValueError) as exc:
+                    return str(exc)
+                if delivery.status == "queued":
+                    return ("Myśl czeka w kolejce na akceptację "
+                            "połączenia; audio dopiero po odebraniu.")
+                return "Myśl wypowiedziana rozmówcy."
+            if command == "voice_channel":
+                if self.session is None:
+                    return "Brak sesji — najpierw połącz się ze znajomym."
+                try:
+                    if parsed.argument == "mute":
+                        self.session.set_voice_channel_enabled(False)
+                        return "Kanał głosu wyłączony/wyciszony."
+                    if parsed.argument == "unmute":
+                        self.session.set_voice_channel_enabled(True)
+                        return "Kanał głosu włączony."
+                    chosen = self.session.set_voice_channel(
+                        parsed.argument or "")
+                except ValueError as exc:
+                    return str(exc)
+                return f"Kanał głosu odbiorcy: {chosen}."
             if command == "":
                 return self.action("ptt")
             if command == "q":
@@ -460,6 +489,15 @@ class GuiBackend:
                                      and session.transmitting.is_set()),
                 "audio_allowed": bool(session
                                       and session.call.audio_allowed),
+                "voice_delivery": (
+                    {"channel": session.voice_router.preferred,
+                     "enabled": session.voice_router.channel(
+                         session.voice_router.preferred).enabled,
+                     "available": session.voice_router.channel(
+                         session.voice_router.preferred).available,
+                     "thoughts_queued":
+                         session.thought_pipeline.pending}
+                    if session else None),
                 "book_mode": self.book_mode.in_book,
                 "peer": ({"id": session.peer_user.id,
                           "display_name":

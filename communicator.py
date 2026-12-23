@@ -76,6 +76,21 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
 from opus_codec import OpusCodec
+from voice_delivery import (
+    CHANNEL_HEADPHONES,
+    HeadphoneChannel,
+    V2KChannel,
+    VoiceDeliveryRouter,
+    normalize_channel_name,
+)
+from thought_voice import (
+    THOUGHT_QUEUE_LIMIT,
+    THOUGHT_QUEUE_TIMEOUT_SECONDS,
+    ThoughtDelivery,
+    ThoughtVoicePipeline,
+    TypedThoughtSource,
+    validate_thought_text,
+)
 from voice_clone import (
     DEFAULT_SAMPLE_SECONDS,
     FishAudioVoice,
@@ -157,6 +172,10 @@ class ChannelConfig:
     jitter_packets: int = 5       # ok. 100 ms tolerancji na zmianę kolejności
     vad_threshold: float = 600.0  # domyślny próg VAD; 0 = wyłączony
     codec: str = "opus"           # "opus" (~24 kbit/s) albo "pcm"
+    # Kanał dostarczenia głosu odbiorcy: "headphones" (słuchawki/
+    # głośnik, działa dziś) albo "v2k" (interfejs pod przyszły
+    # backend; bez backendu fallback na słuchawki).
+    voice_delivery: str = CHANNEL_HEADPHONES
 
 
 @dataclass(frozen=True)
@@ -254,6 +273,14 @@ def command_help_text() -> str:
                  "z kimkolwiek")
     lines.append("  powiedz <tekst>           wyślij tekst, rozmówca "
                  "usłyszy go Twoim domyślnym głosem")
+    lines.append("  mysl <tekst>              myśl jako tekst: dzwoni do "
+                 "znajomego, po akceptacji")
+    lines.append("                            rozmówca usłyszy ją Twoim "
+                 "domyślnym głosem (też: thought)")
+    lines.append("  kanal sluchawki|v2k       kanał głosu odbiorcy "
+                 "(domyślnie słuchawki)")
+    lines.append("  kanal wycisz|wlacz        wyłącz/włącz kanał głosu "
+                 "w każdej chwili")
     lines.append("  wiadomosc <tekst>         wiadomość tekstowa do "
                  "wybranego znajomego (też: napisz <tekst>,")
     lines.append("                            wiadomosc do <znajomy> <tekst>)")
@@ -302,9 +329,25 @@ def parse_thought_command(text: str, users=()) -> ParsedCommand | None:
             or normalized == ["nagrajprobkeglosu"]:
         return ParsedCommand("record_voice_sample")
 
-    if normalized[0] in ("powiedz", "mysl"):
+    if normalized[0] == "powiedz":
         message = " ".join(tokens[1:]).strip()
         return ParsedCommand("say", text=message) if message else None
+
+    if normalized[0] in ("mysl", "thought"):
+        # Myśl jako tekst ze źródła myśli (thought_voice.py):
+        # przed akceptacją czeka w kolejce, po akceptacji rozmówca
+        # słyszy ją domyślnym (sklonowanym) głosem nadawcy.
+        message = " ".join(tokens[1:]).strip()
+        return (ParsedCommand("thought", text=message)
+                if message else None)
+
+    if normalized[0] in ("kanal", "channel") and len(normalized) >= 2:
+        choice = normalized[1]
+        if choice in ("wycisz", "mute", "off", "wylacz"):
+            return ParsedCommand("voice_channel", argument="mute")
+        if choice in ("wlacz", "unmute", "on"):
+            return ParsedCommand("voice_channel", argument="unmute")
+        return ParsedCommand("voice_channel", argument=choice)
 
     if normalized[0] in ("wiadomosc", "napisz", "sms"):
         rest = tokens[1:]
@@ -1959,7 +2002,9 @@ class Communicator:
                  transport: str = "udp",
                  redis_signaling=None,
                  asr_engine: str | None = None,
-                 voice_isolator: bool = False) -> None:
+                 voice_isolator: bool = False,
+                 voice_delivery: str | None = None,
+                 v2k_backend=None) -> None:
         self.address_book = address_book
         self.address_book_path = address_book_path
         # Egzekwowanie reguły: bez wpisu "znajomy" nie ma połączenia.
@@ -2024,6 +2069,13 @@ class Communicator:
         self.voice_samples_dir = voice_samples_dir
         self.sample_seconds = sample_seconds
         self.fish_voice = FishAudioVoice()
+        # Przepływ myśli (thought_voice.py): tekst ze źródła myśli
+        # czeka w kolejce do akceptacji połączenia, potem jest
+        # wypowiadany domyślnym głosem nadawcy. Prototyp nie czyta
+        # myśli — źródło oddaje gotowy tekst.
+        self.thought_pipeline = ThoughtVoicePipeline(
+            max_chars=MAX_TEXT_MESSAGE_CHARS)
+        self.typed_thoughts = TypedThoughtSource()
         self.call_queue: list[str] = []  # kolejka dla "polacz all"
         self.spam_guard = SpamGuard(limit=spam_limit,
                                     window_seconds=spam_window_seconds,
@@ -2031,6 +2083,14 @@ class Communicator:
         self._announced_call_id: str | None = None
         self._send_queue: queue.Queue[bytes] = queue.Queue(maxsize=50)
         self._play_queue: queue.Queue[bytes] = queue.Queue(maxsize=50)
+        # Kanał dostarczenia głosu odbiorcy (voice_delivery.py):
+        # domyślnie słuchawki/głośnik; "v2k" to interfejs pod
+        # przyszły backend, bez niego fallback na słuchawki.
+        # Odbiorca wyłącza/wycisza kanał komendą kanal wycisz.
+        self.voice_router = VoiceDeliveryRouter(
+            headphones=HeadphoneChannel(sink=self._play_pcm),
+            v2k=V2KChannel(backend=v2k_backend),
+            preferred=voice_delivery or self.config.voice_delivery)
         self._known_sessions: set[bytes] = set()
         self.opus = OpusCodec() if self.config.codec == "opus" else None
         self._rejected_senders: set[str] = set()
@@ -2129,6 +2189,9 @@ class Communicator:
         peer_user = self.address_book.require_friend(user_id)
         if peer_user.id == self.peer_user.id:
             return
+        # Myśli zakolejkowane do poprzedniego znajomego nie mogą
+        # pójść do innego rozmówcy.
+        self._clear_thought_queue("zmiana rozmówcy")
         pair_passphrase = resolve_passphrase(
             peer_user, self._fallback_passphrase)
         if not pair_passphrase:
@@ -2253,6 +2316,7 @@ class Communicator:
         self._send_control("accept", call_id)
         print("Połączenie zaakceptowane. Enter = nadawanie PTT, "
               "e = zakończ.")
+        self._flush_thought_queue()
 
     def reject_call(self) -> None:
         try:
@@ -2261,12 +2325,14 @@ class Communicator:
             print(exc)
             return
         self._send_control("reject", call_id)
+        self._clear_thought_queue("połączenie odrzucone")
         print("Połączenie odrzucone. Stan: disabled.")
 
     def end_call(self, *, notify: bool = True) -> None:
         """Zakończ połączenie w dowolnym stanie (dostępne dla każdego)."""
         call_id = self.call.end()
         self.call_queue = []  # rozlacz przerywa też kolejkę "all"
+        self._clear_thought_queue("połączenie zakończone")
         self.transmitting.clear()
         if call_id is None:
             print("Brak aktywnego połączenia. Stan: disabled.")
@@ -2360,6 +2426,20 @@ class Communicator:
                   f"{self.spam_guard.window_seconds:.0f} s. "
                   "Wiadomość zablokowana.")
             return
+        self._deliver_spoken_text(text)
+
+    def _deliver_spoken_text(self, text: str) -> str:
+        """
+        Wypowiada tekst w zaakceptowanym połączeniu; zwraca tryb.
+
+        Kolejność: sklonowany domyślny głos nadawcy (synteza lokalnie
+        u nadawcy przez Fish Audio, próbka głosu nie leci do
+        odbiorcy) -> tekst, który odbiorca usłyszy systemowym TTS
+        (a bez TTS zobaczy jako tekst). Gdy synteza głosem się nie
+        uda, tekst leci jako fallback, o ile połączenie trwa.
+        Wywołujący sprawdza wcześniej akceptację i antyspam.
+        """
+        me = self.address_book.self_user
         voice = load_default_voice(self.voice_samples_dir, me.id)
         if voice is not None and self.fish_voice.available:
             call_id = self.call.call_id
@@ -2367,7 +2447,7 @@ class Communicator:
             print(f"Ty (domyślny głos {voice.label}): {text}")
             threading.Thread(target=self._speak_with_default_voice,
                              args=(text, voice), daemon=True).start()
-            return
+            return "cloned_voice"
         if voice is None:
             print("Nie masz jeszcze domyślnego głosu. Nagraj go raz "
                   "komendą: nagraj probke glosu")
@@ -2376,6 +2456,74 @@ class Communicator:
                   "rozmówca usłyszy go głosem systemowym.")
         self._send_control("message", self.call.call_id, text=text)
         print(f"Ty (tekst/TTS): {text}")
+        return "system_tts"
+
+    def send_thought(self, text: str,
+                     source: str = "typed") -> ThoughtDelivery:
+        """
+        Myśl jako tekst ze źródła myśli (thought_voice.py).
+
+        Przepływ: tekst myśli -> walidacja i antyspam -> połączenie
+        do wybranego znajomego (friend+enabled; bez połączenia myśl
+        sama inicjuje dzwonienie) -> myśl czeka w kolejce, aż
+        odbiorca odbierze połączenie -> po akceptacji rozmówca
+        słyszy ją domyślnym (sklonowanym) głosem nadawcy, z
+        fallbackiem na TTS systemowy i tekst. Audio nigdy nie
+        płynie przed akceptacją. Prototyp nie czyta myśli: tekst
+        pochodzi z podłączonego źródła (wpisany, plik, przyszłe BCI).
+        """
+        cleaned = validate_thought_text(text, MAX_TEXT_MESSAGE_CHARS)
+        if not self.address_book.can_connect(self.peer_user.id):
+            raise PermissionError(
+                f"Brak połączenia z {self.peer_user.id}: myśl może "
+                "pójść tylko do aktywnego znajomego (friend+enabled) "
+                "z książki adresowej.")
+        me = self.address_book.self_user
+        own = self.spam_guard.feed(me.id, cleaned)
+        if own.is_spam:
+            raise PermissionError(
+                f"Antyspam: słowo {own.word!r} powtórzone "
+                f"{own.count} razy w ciągu "
+                f"{self.spam_guard.window_seconds:.0f} s. "
+                "Myśl zablokowana.")
+        if self.call.state is CallState.IDLE:
+            # Myśl nawiązuje komunikację: dzwonimy do znajomego,
+            # a myśl czeka w kolejce na jego akceptację.
+            self.initiate_call()
+        delivery = self.thought_pipeline.submit(
+            cleaned, peer_id=self.peer_user.id, can_connect=True,
+            audio_allowed=self.call.audio_allowed,
+            deliver=self._deliver_spoken_text, source=source)
+        if delivery.status == "queued":
+            print(f"Myśl czeka w kolejce ({self.thought_pipeline.pending}"
+                  f"/{THOUGHT_QUEUE_LIMIT}) na akceptację "
+                  f"{self.peer_user.display_name}; audio dopiero po "
+                  f"odebraniu, timeout "
+                  f"{THOUGHT_QUEUE_TIMEOUT_SECONDS:.0f} s: {cleaned}")
+        return delivery
+
+    def poll_thought_source(self, source) -> ThoughtDelivery | None:
+        """Odbiera jedną myśl ze źródła i puszcza ją w przepływ."""
+        text = source.poll()
+        if text is None:
+            return None
+        return self.send_thought(
+            text, source=getattr(source, "name", "external"))
+
+    def _flush_thought_queue(self) -> None:
+        """Po akceptacji wypowiada zakolejkowane myśli po kolei."""
+        for delivery in self.thought_pipeline.flush(
+                audio_allowed=self.call.audio_allowed,
+                deliver=self._deliver_spoken_text):
+            if delivery.status == "expired":
+                print(f"Myśl wygasła w kolejce (timeout oczekiwania "
+                      f"na akceptację): {delivery.text}")
+
+    def _clear_thought_queue(self, reason: str) -> None:
+        cleared = self.thought_pipeline.clear(reason)
+        if cleared:
+            print(f"Usunięto {len(cleared)} myśli z kolejki "
+                  f"({reason}); nie zostały wysłane.")
 
     def _speak_with_default_voice(self, text: str, voice) -> None:
         """Syntezuje zdanie domyślnym głosem i nadaje ramki PCM."""
@@ -2384,6 +2532,11 @@ class Communicator:
                 text, voice, sample_rate=self.config.sample_rate)
         except ValueError as exc:
             print(f"\nSynteza domyślnym głosem nieudana: {exc}")
+            # Fallback końcowy: tekst (odbiorca usłyszy TTS
+            # systemowy albo zobaczy tekst), jeśli połączenie trwa.
+            if self.call.audio_allowed and self.call.call_id:
+                self._send_control("message", self.call.call_id,
+                                   text=text)
             return
         for frame in pcm_frames(pcm, PCM_FRAME_BYTES):
             if self.stop_event.is_set() or not self.call.audio_allowed:
@@ -2462,6 +2615,7 @@ class Communicator:
             if self.call.on_accept(call_id):
                 print(f"\n{self.peer_user.display_name} zaakceptował(a) "
                       "połączenie. Enter = nadawanie PTT, e = zakończ.")
+                self._flush_thought_queue()
         elif message_type == "text":
             # Wiadomość tekstowa: tylko wybrany znajomy (sprawdzone
             # wyżej i w authorized_cipher), bez otwierania audio.
@@ -2513,13 +2667,17 @@ class Communicator:
                     label = ("domyślny głos" if spoken else "tekst/TTS")
                     print(f"\n{self.peer_user.display_name} "
                           f"({label}): {text}")
-                    if self.voice_announcement and not spoken:
+                    if self.voice_announcement and not spoken \
+                            and self.voice_router.channel(
+                                self.voice_router.preferred).enabled:
                         threading.Thread(
                             target=speak_announcement, args=(text,),
                             daemon=True).start()
         elif message_type in ("reject", "busy", "end"):
             if self.call.on_remote_end(call_id):
                 self.transmitting.clear()
+                self._clear_thought_queue(
+                    "połączenie zakończone przez rozmówcę")
                 label = {"reject": "odrzucił(a) połączenie",
                          "busy": "jest zajęty(a)",
                          "end": "zakończył(a) połączenie"}[message_type]
@@ -2588,6 +2746,7 @@ class Communicator:
         while not self.stop_event.is_set():
             if self.call.tick() == "timeout":
                 self.transmitting.clear()
+                self._clear_thought_queue("timeout dzwonienia")
                 print("\nBrak odpowiedzi — połączenie wygasło. "
                       "Stan: disabled.")
                 self._advance_call_queue()  # następny z "polacz all"
@@ -2710,12 +2869,15 @@ class Communicator:
                   f"{self.peer_user.display_name} ({self.peer_user.id}) "
                   f"transportem {self.transport}.")
         for ready in self.jitter.push(packet):
-            try:
-                self._play_queue.put_nowait(
-                    self.opus.decode(ready.pcm) if self.opus
-                    else ready.pcm)
-            except queue.Full:
-                pass
+            pcm = self.opus.decode(ready.pcm) if self.opus else ready.pcm
+            # Dostarczenie głosu kanałem odbiorcy (słuchawki albo
+            # V2K): bramka w routerze sprawdza jeszcze raz znajomego,
+            # akceptację i przełącznik wyciszenia odbiorcy.
+            self.voice_router.deliver_pcm(
+                pcm, sender_id=self.peer_user.id,
+                can_connect=self.address_book.can_connect(
+                    self.peer_user.id),
+                audio_allowed=self.call.audio_allowed)
 
     # -- audio --------------------------------------------------------------
 
@@ -2882,6 +3044,50 @@ class Communicator:
         except (PermissionError, RuntimeError, ValueError) as exc:
             print(exc)
 
+    def _play_pcm(self, pcm: bytes) -> None:
+        """Sink kanału słuchawek: ramka do kolejki odtwarzania."""
+        try:
+            self._play_queue.put_nowait(pcm)
+        except queue.Full:
+            pass
+
+    def set_voice_channel(self, name: str) -> str:
+        """Wybór kanału głosu odbiorcy: sluchawki albo v2k."""
+        chosen = self.voice_router.select(name)
+        label = ("słuchawki/głośnik" if chosen == CHANNEL_HEADPHONES
+                 else "V2K")
+        note = ""
+        if chosen != CHANNEL_HEADPHONES \
+                and not self.voice_router.channel(chosen).available:
+            note = (" (brak podłączonego backendu V2K — głos pójdzie "
+                    "słuchawkami; prototyp nie zawiera nadajnika V2K)")
+        print(f"Kanał głosu odbiorcy: {label}{note}.")
+        return chosen
+
+    def set_voice_channel_enabled(self, enabled: bool) -> None:
+        """Przełącznik odbiorcy: wyłącz/włącz wybrany kanał głosu."""
+        self.voice_router.set_enabled(
+            self.voice_router.preferred, enabled)
+        print("Kanał głosu: " + ("włączony." if enabled else
+              "wyłączony/wyciszony — głos nie będzie dostarczany."))
+
+    def _voice_channel_command(self, parsed: ParsedCommand) -> None:
+        try:
+            if parsed.argument == "mute":
+                self.set_voice_channel_enabled(False)
+            elif parsed.argument == "unmute":
+                self.set_voice_channel_enabled(True)
+            else:
+                self.set_voice_channel(parsed.argument or "")
+        except ValueError as exc:
+            print(exc)
+
+    def _thought_command(self, parsed: ParsedCommand) -> None:
+        try:
+            self.send_thought(parsed.text or "")
+        except (PermissionError, RuntimeError, ValueError) as exc:
+            print(exc)
+
     def _execute_spoken(self, parsed: ParsedCommand) -> None:
         """Wykonuje komendę rozpoznaną z mowy (Vosk albo Moses)."""
         command = parsed.command
@@ -2902,6 +3108,10 @@ class Communicator:
             self._book_command(parsed)
         elif command == "say":
             self.send_text_message(parsed.text or "")
+        elif command == "thought":
+            self._thought_command(parsed)
+        elif command == "voice_channel":
+            self._voice_channel_command(parsed)
         elif command == "text":
             self._send_chat_command(parsed)
         elif command == "record_voice_sample":
@@ -2984,6 +3194,10 @@ class Communicator:
                 self._book_command(parsed)
             elif command == "say":
                 self.send_text_message(parsed.text or "")
+            elif command == "thought":
+                self._thought_command(parsed)
+            elif command == "voice_channel":
+                self._voice_channel_command(parsed)
             elif command == "text":
                 self._send_chat_command(parsed)
             elif command == "record_voice_sample":
@@ -3318,6 +3532,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--codec", choices=["opus", "pcm"], default="opus",
                         help="kodek audio: opus (~24 kbit/s, wymaga "
                              "opuslib) albo pcm (bez kompresji)")
+    parser.add_argument("--voice-delivery",
+                        choices=["headphones", "v2k"],
+                        default="headphones",
+                        help="kanał głosu odbiorcy: headphones "
+                             "(słuchawki/głośnik, domyślnie) albo v2k "
+                             "(interfejs pod przyszły backend; bez "
+                             "backendu fallback na słuchawki)")
     parser.add_argument("--dnd", action="store_true",
                         help="start w trybie 'nie przeszkadzać': przy "
                              "połączeniu od znajomego słychać tylko "
@@ -3796,7 +4017,8 @@ def main(argv: list[str] | None = None) -> int:
             listen_port=args.port,
             passphrase=passphrase,
             config=ChannelConfig(vad_threshold=args.vad_threshold,
-                                 codec=args.codec),
+                                 codec=args.codec,
+                                 voice_delivery=args.voice_delivery),
             input_device=device(args.input_device),
             output_device=device(args.output_device),
             dnd=args.dnd,

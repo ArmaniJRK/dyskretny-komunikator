@@ -471,9 +471,11 @@ o sile hasła: wynik weryfikacji traktuj jako wskazówkę, nie dowód.
    połączyć, i wybiera: `odbierz` albo `odrzuć`.
 3. Po akceptacji rozmawiacie: głosem przez mikrofon i słuchawkę (PTT)
    albo tekstem komendą **`powiedz <tekst>`** — rozmówca zobaczy tekst
-   i usłyszy go przez TTS głosem systemowym. Profil głosu (`bakita.voice`,
-   `armani.voice`) identyfikuje, kto wypowiedział komendę; nie jest
-   podkładaniem sklonowanego głosu pod myśli.
+   i usłyszy go przez TTS głosem systemowym albo domyślnym głosem
+   nadawcy. Myśl jako tekst (`mysl <tekst>`) dzwoni do znajomego,
+   czeka w kolejce na akceptację i po odebraniu rozmówca słyszy ją
+   sklonowanym głosem nadawcy, kanałem V2K albo słuchawkami
+   (sekcja „Myśli jako tekst i kanał głosu odbiorcy”).
 4. Kończycie komendą **`rozlacz`** — obie strony wracają do `disabled`
    i tyle Was słyszeli.
 
@@ -673,6 +675,72 @@ pip install --pre phoonnx
 Zasady zgody bez zmian: klonujemy wyłącznie własną próbkę użytkownika,
 nagraną przez niego samego na jego urządzeniu. phoonnx nie jest jeszcze
 podpięty pod komunikator — to notatka do ewentualnej integracji.
+
+## Myśli jako tekst i kanał głosu odbiorcy (V2K / słuchawki)
+
+Przepływ opisany przez Armaniego: użytkownik coś myśli, komunikator
+odbiera myśli w formie tekstowej, w TTS zostaje podłożony profil
+głosu (sklonowany, ustalony dla każdego użytkownika) i w takiej
+formie zostaje nawiązana komunikacja z użytkownikiem, który
+odbierze połączenie. Komunikacja z innym użytkownikiem też
+następuje w sposób V2K lub podobnie działającym systemie.
+
+Jak to działa w kodzie (`thought_voice.py`, `voice_delivery.py`):
+
+1. **Źródło myśli** (`ThoughtSource`) oddaje gotowy tekst myśli.
+   Implementacje: wpisywana ręcznie (komenda `mysl <tekst>`, też
+   `thought`, działa w terminalu i w polu komendy GUI), z pliku
+   (`FileThoughtSource`, jedna myśl na linię, dopisywane linie)
+   oraz miejsce na przyszłe zewnętrzne źródło, np. BCI
+   (`ExternalThoughtSource`, backend podłączany jako callback).
+2. **Walidacja i antyspam**: pusty tekst i tekst dłuższy niż
+   1000 znaków (jak wiadomości tekstowe) są odrzucane.
+3. **Połączenie**: myśl idzie tylko do friend+enabled z książki.
+   Bez aktywnego połączenia myśl sama inicjuje dzwonienie do
+   wybranego znajomego i czeka w kolejce (limit 20 myśli, timeout
+   120 s) na odebranie połączenia przez odbiorcę. Przed
+   akceptacją nie płynie żadne audio; odrzucenie, rozłączenie
+   albo timeout czyszczą kolejkę i myśli nie są wysyłane.
+4. **Głos nadawcy**: po akceptacji tekst jest syntezowany lokalnie
+   u nadawcy jego domyślnym, sklonowanym głosem (Fish Audio, tylko
+   własna próbka za zgodą; próbka nigdy nie leci do odbiorcy).
+   Fallback: tekst, który odbiorca usłyszy systemowym TTS, a bez
+   TTS zobaczy jako tekst. Błąd syntezy też kończy się tekstem.
+5. **Kanał odbiorcy** (`VoiceDeliveryChannel`): głos dociera do
+   odbiorcy kanałem V2K (voice-to-skull) lub podobnie działającym
+   systemem albo słuchawkami/głośnikiem. Wybór kanału to
+   konfiguracja użytkownika (`--voice-delivery headphones|v2k`,
+   domyślnie słuchawki; w trakcie rozmowy komenda
+   `kanal sluchawki` / `kanal v2k`). Odbiorca może kanał wyłączyć
+   lub wyciszyć w każdej chwili komendą `kanal wycisz`
+   (ponownie: `kanal wlacz`) — wyłączony kanał blokuje
+   dostarczenie głosu, bez cichego fallbacku.
+
+Uczciwe ograniczenia: prototyp **nie czyta myśli** — odbiera tekst
+z podłączonego źródła, a prawdziwe źródło myśli nie istnieje w tym
+kodzie. Kod **nie zawiera prawdziwego nadajnika V2K** i nie
+twierdzi, że taki istnieje w prototypie: kanał `v2k` to interfejs
+pod przyszły zewnętrzny backend, a bez podłączonego backendu głos
+automatycznie wraca na słuchawki/głośnik, które działają już dziś
+przez odtwarzanie audio. Reguły bez zmian także dla kanału V2K:
+tylko znajomy z książki, dostarczenie dopiero po akceptacji
+połączenia przez odbiorcę, odbiorca może kanał wyłączyć w każdej
+chwili.
+
+## Port Rust (katalog rust/)
+
+Rdzeń komunikatora przeportowany z Pythona na Rust w osobnym
+katalogu [`rust/`](rust/README.md): książka adresowa
+(friend+enabled), maszyna stanów sesji z audio dopiero po
+akceptacji, wiadomości tekstowe tylko do znajomych, przepływ
+myśli (tekst → głos nadawcy → kanał V2K/słuchawki wyłączalny
+przez odbiorcę) i komendy CLI (`zadzwon`, `rozlacz`, `mysl`,
+`wiadomosc`, `ksiazka`, `kanal`). Tylko biblioteka standardowa,
+zero zależności — `cd rust && cargo test --offline`. Kryptografia
+sieciowa (AES-GCM, X25519), transport UDP/Tor/Redis, audio
+sprzętowe, GUI i Android nie są jeszcze przeportowane; lista
+przeportowane/nieprzeportowane jest w
+[`rust/README.md`](rust/README.md).
 
 ## Antyspam: kick za powtarzanie słowa
 

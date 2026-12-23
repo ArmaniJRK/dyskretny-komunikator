@@ -8,3 +8,10 @@ testy:
     - pip install "cryptography>=42"
     - python -m unittest discover -s tests -v
     - cd przypal && python -m unittest discover -s tests -v
+
+testy-rust:
+  stage: test
+  image: rust:1.75
+  script:
+    # Port Rust: tylko biblioteka standardowa, testy offline.
+    - cd rust && cargo test --offline

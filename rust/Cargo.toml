@@ -1,0 +1,11 @@
+[package]
+name = "dyskretny-komunikator"
+version = "0.1.0"
+edition = "2021"
+description = "Rust port of the discreet voice communicator core (std only)"
+license = "MIT"
+
+# Tylko biblioteka standardowa: bez zależności z crates.io, więc
+# projekt kompiluje się offline. Kryptografia sieciowa (AES-GCM,
+# X25519) nie jest jeszcze przeportowana — patrz README.md.
+[dependencies]

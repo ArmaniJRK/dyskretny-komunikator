@@ -493,9 +493,12 @@ treat the verification result as a hint, not proof.
 3. After acceptance you talk: by voice through a microphone and
    earpiece (PTT) or by text with the **`powiedz <tekst>`** command
    — the peer will see the text and hear it through TTS in a system
-   voice. The voice profile (`bakita.voice`, `armani.voice`)
-   identifies who spoke a command; it is not dubbing a cloned voice
-   over thoughts.
+   voice or in the sender's default voice. A thought as text
+   (`mysl <tekst>`) rings the friend, waits in a queue for
+   acceptance and, once accepted, the peer hears it in the
+   sender's cloned voice, through the V2K channel or headphones
+   (the "Thoughts as text and the receiver's voice channel"
+   section).
 4. You finish with the **`rozlacz`** command — both sides return to
    `disabled` and that is the last anyone heard of you.
 
@@ -711,6 +714,73 @@ The consent rules are unchanged: we clone only the user's own
 sample, recorded by themselves on their device. phoonnx is not yet
 wired into the communicator — this is a note for a possible
 integration.
+
+## Thoughts as text and the receiver's voice channel (V2K / headphones)
+
+The flow described by Armani: the user thinks something, the
+communicator receives the thoughts in text form, the voice profile
+(cloned, set for each user) is laid under the TTS, and in that form
+communication is established with the user who accepts the call.
+Communication with another user also happens in a V2K way or a
+similarly working system.
+
+How it works in code (`thought_voice.py`, `voice_delivery.py`):
+
+1. **Thought source** (`ThoughtSource`) hands over ready thought
+   text. Implementations: typed manually (the `mysl <tekst>`
+   command, also `thought`, works in the terminal and in the GUI
+   command field), from a file (`FileThoughtSource`, one thought
+   per line, appended lines) and a place for a future external
+   source, e.g. a BCI (`ExternalThoughtSource`, backend plugged
+   in as a callback).
+2. **Validation and anti-spam**: empty text and text longer than
+   1000 characters (like text messages) are rejected.
+3. **Connection**: a thought goes only to a friend+enabled from
+   the book. With no active call, the thought itself starts
+   ringing the selected friend and waits in a queue (limit 20
+   thoughts, 120 s timeout) for the receiver to accept. No audio
+   flows before acceptance; rejection, hang-up or timeout clear
+   the queue and the thoughts are not sent.
+4. **Sender's voice**: after acceptance the text is synthesized
+   locally at the sender in their default cloned voice (Fish
+   Audio, only their own sample with consent; the sample never
+   travels to the receiver). Fallback: text the receiver hears in
+   the system TTS, or sees as text without TTS. A synthesis error
+   also ends as text.
+5. **Receiver channel** (`VoiceDeliveryChannel`): the voice
+   reaches the receiver through a V2K (voice-to-skull) channel or
+   a similarly working system, or through headphones/speaker. The
+   channel choice is user configuration
+   (`--voice-delivery headphones|v2k`, headphones by default;
+   during a call the `kanal sluchawki` / `kanal v2k` command).
+   The receiver can switch the channel off or mute it at any time
+   with `kanal wycisz` (again: `kanal wlacz`) — a disabled channel
+   blocks voice delivery, with no silent fallback.
+
+Honest limitations: the prototype **does not read thoughts** — it
+receives text from a connected source, and no real thought source
+exists in this code. The code **contains no real V2K transmitter**
+and does not claim one exists in the prototype: the `v2k` channel
+is an interface for a future external backend, and without a
+connected backend the voice automatically falls back to
+headphones/speaker, which already work today through audio
+playback. The rules are unchanged for the V2K channel too: only a
+friend from the book, delivery only after the receiver accepts the
+call, and the receiver can switch the channel off at any time.
+
+## Rust port (the rust/ directory)
+
+The communicator core ported from Python to Rust in the separate
+[`rust/`](rust/README.en.md) directory: the address book
+(friend+enabled), the session state machine with audio only after
+acceptance, text messages only to friends, the thought flow
+(text → sender's voice → V2K/headphones channel switchable off by
+the receiver) and CLI commands (`zadzwon`, `rozlacz`, `mysl`,
+`wiadomosc`, `ksiazka`, `kanal`). Standard library only, zero
+dependencies — `cd rust && cargo test --offline`. Network
+cryptography (AES-GCM, X25519), UDP/Tor/Redis transport, hardware
+audio, GUI and Android are not ported yet; the ported/not-ported
+list is in [`rust/README.en.md`](rust/README.en.md).
 
 ## Anti-spam: kick for repeating a word
 

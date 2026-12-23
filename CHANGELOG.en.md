@@ -10,6 +10,46 @@ only with a friend from one's own address book, everyone defaults
 to disabled, and audio flows only after the receiver accepts the
 call.
 
+## 2026-12-23
+
+- **Thoughts as text and the receiver's V2K/headphones voice
+  channel** (`thought_voice.py`, `voice_delivery.py`): the flow
+  "the user thinks something → the communicator receives the
+  thoughts in text form → the sender's cloned voice profile laid
+  under the TTS → communication with the user who accepts the
+  call", with communication with another user also in a V2K way
+  or a similarly working system. The thought source is an
+  interface (`ThoughtSource`): typed manually (the
+  `mysl <tekst>` command, also `thought`, terminal and GUI), from
+  a file (`FileThoughtSource`) and a place for a future external
+  source, e.g. a BCI (`ExternalThoughtSource`). A thought goes
+  only to a friend+enabled, with no call it starts ringing itself
+  and waits in a queue (limit 20, 120 s timeout) for the receiver
+  to accept; no audio before acceptance, rejection/hang-up/timeout
+  clear the queue. After acceptance, synthesis locally at the
+  sender in their default voice (Fish Audio, the sample never
+  travels to the receiver), fallback system TTS and text. The
+  receiver channel (`VoiceDeliveryChannel`): `v2k` or
+  headphones/speaker, chosen with `--voice-delivery` (headphones
+  by default) and the `kanal sluchawki|v2k` command; the receiver
+  switches it off/mutes it at any time (`kanal wycisz`), and a
+  disabled channel blocks delivery. Honestly: the prototype does
+  not read thoughts and contains no real V2K transmitter — these
+  are interfaces for future backends, today text from a source and
+  audio playback work; without a V2K backend the voice falls back
+  to headphones. Tests: `tests/test_thought_voice.py` (fake
+  source, synthesizer and backend, no network).
+
+- **Rust port in the separate `rust/` directory**: the
+  communicator core ported from Python (friend+enabled address
+  book, session state machine, text messages only to friends, the
+  thought flow with the sender's voice and the V2K/headphones
+  channel switchable off by the receiver, CLI commands), standard
+  library only, `cargo test` in GitHub and GitLab CI. Network
+  cryptography (AES-GCM, X25519), transport, hardware audio, GUI
+  and Android are not ported yet — scope and limitations in
+  [`rust/README.en.md`](rust/README.en.md).
+
 ## 2026-12-22
 
 - **Przypał joined the communicator repository** as the `przypal/`

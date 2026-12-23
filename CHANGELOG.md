@@ -10,6 +10,44 @@ wyłącznie ze znajomym z własnej książki adresowej, wszyscy domyślnie
 są wyłączeni (`disabled`), a audio płynie dopiero po akceptacji
 połączenia przez odbiorcę.
 
+## 2026-12-23
+
+- **Myśli jako tekst i kanał głosu odbiorcy V2K/słuchawki**
+  (`thought_voice.py`, `voice_delivery.py`): przepływ „użytkownik
+  coś myśli → komunikator odbiera myśli w formie tekstowej → w TTS
+  podłożony sklonowany profil głosu nadawcy → komunikacja
+  z użytkownikiem, który odbierze połączenie”, a komunikacja
+  z innym użytkownikiem też w sposób V2K lub podobnie działającym
+  systemie. Źródło myśli to interfejs (`ThoughtSource`): wpisywane
+  ręcznie (komenda `mysl <tekst>`, też `thought`, terminal i GUI),
+  z pliku (`FileThoughtSource`) i miejsce na przyszłe zewnętrzne
+  źródło, np. BCI (`ExternalThoughtSource`). Myśl idzie tylko do
+  friend+enabled, bez połączenia sama inicjuje dzwonienie i czeka
+  w kolejce (limit 20, timeout 120 s) na akceptację odbiorcy;
+  przed akceptacją żadne audio, odrzucenie/rozłączenie/timeout
+  czyszczą kolejkę. Po akceptacji synteza lokalnie u nadawcy jego
+  domyślnym głosem (Fish Audio, próbka nie leci do odbiorcy),
+  fallback TTS systemowy i tekst. Kanał odbiorcy
+  (`VoiceDeliveryChannel`): `v2k` albo słuchawki/głośnik, wybór
+  `--voice-delivery` (domyślnie słuchawki) i komendą
+  `kanal sluchawki|v2k`, odbiorca wyłącza/wycisza w każdej chwili
+  (`kanal wycisz`), wyłączony kanał blokuje dostarczenie. Uczciwie:
+  prototyp nie czyta myśli i nie zawiera prawdziwego nadajnika
+  V2K — to interfejsy pod przyszłe backendy, dziś działa tekst ze
+  źródła i odtwarzanie audio; bez backendu V2K głos wraca na
+  słuchawki. Testy: `tests/test_thought_voice.py` (fałszywe źródło,
+  syntezator i backend, bez sieci).
+
+- **Port Rust w osobnym katalogu `rust/`**: rdzeń komunikatora
+  przeportowany z Pythona (książka adresowa friend+enabled,
+  maszyna stanów sesji, wiadomości tekstowe tylko do znajomych,
+  przepływ myśli z głosem nadawcy i kanałem V2K/słuchawki
+  wyłączalnym przez odbiorcę, komendy CLI), tylko biblioteka
+  standardowa, `cargo test` w CI GitHuba i GitLaba. Kryptografia
+  sieciowa (AES-GCM, X25519), transport, audio sprzętowe, GUI
+  i Android nie są jeszcze przeportowane — zakres i ograniczenia
+  w [`rust/README.md`](rust/README.md).
+
 ## 2026-12-22
 
 - **Przypał dołączony do repo komunikatora** jako katalog `przypal/`
