@@ -1,5 +1,4 @@
 package pl.armani.komunikator
-import com.google.zxing.integration.android.IntentIntegrator
 import android.widget.ImageView
 import android.app.AlertDialog
 
@@ -284,7 +283,7 @@ class MainActivity : Activity() {
         root.addView(friendPassphrase)
         root.addView(button("GENERUJ SEKRET (kontakt)") { friendPassphrase.setText(generatePairSecret()) })
         root.addView(button("POKAZ MOJ QR") { showMyQr() })
-        root.addView(button("SKANUJ QR ZNAJOMEGO") { IntentIntegrator(this).setDesiredBarcodeFormats(IntentIntegrator.QR_CODE).setPrompt("Zeskanuj QR znajomego").initiateScan() })
+        root.addView(button("SKANUJ QR ZNAJOMEGO") { startActivityForResult(android.content.Intent(this, ScannerActivity::class.java), 1001) })
         root.addView(button("Dodaj / zapisz kontakt (domyślnie disabled)") {
             saveContact(
                 id = friendId.text.toString(),
@@ -1771,8 +1770,9 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        val res = IntentIntegrator.parseActivityResult(requestCode, resultCode, data) ?: return
-        val parsed = res.contents?.let { parsePairQrPayload(it) } ?: run { log("QR nie jest kodem parowania."); return }
+    if (requestCode != 1001) return
+        val contents = if (resultCode == RESULT_OK) data?.getStringExtra("SCAN_RESULT") else null
+        val parsed = contents?.let { parsePairQrPayload(it) } ?: run { log("QR nie jest kodem parowania."); return }
         log("Zeskanowano QR: id=" + (parsed["id"] ?: ""))
         saveContact(id = parsed["id"] ?: "", displayName = parsed["name"] ?: "", relationWire = "friend", networkId = parsed["ip"] ?: "", phone = "", host = parsed["ip"] ?: "", port = parsed["port"] ?: "5005", passphrase = parsed["secret"] ?: "")
         log("Kontakt z QR zapisany. Wybierz go z listy.")
