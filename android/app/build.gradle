@@ -38,6 +38,12 @@ android {
                 exclude '**/core/XcapHttp.kt'
                 exclude '**/core/ChatbotHttp.kt'
             }
+            kotlin {
+                srcDirs += '../../kotlin/src/main/kotlin'
+                exclude '**/core/Main.kt'
+                exclude '**/core/XcapHttp.kt'
+                exclude '**/core/ChatbotHttp.kt'
+            }
         }
     }
 }
