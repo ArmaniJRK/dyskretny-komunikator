@@ -20,8 +20,8 @@ node src/main.js            # stdin REPL, koniec quits
 On a phone (Termux): `pkg install nodejs`, then the same
 `cd node && node --test` / `node src/main.js`.
 
-The CLI demo has an example address book (Armani/Bakita/Ewa/Jan)
-and commands: `ksiazka` (book), `zadzwon do <id|address|number>`
+The CLI demo has an example address book (example user Armani as
+the local owner, plus Bakita/Ewa/Jan) and commands: `ksiazka` (book), `zadzwon do <id|address|number>`
 (call), `odbierz`/`odrzuc`/`rozlacz` (accept/reject/hang up),
 `mysl <text>` (thought), `powiedz <text>` (say),
 `wiadomosc [do <target>] <text>` (text message),
@@ -29,8 +29,13 @@ and commands: `ksiazka` (book), `zadzwon do <id|address|number>`
 `id telefon <number>`, `id adres <address>`,
 `dodaj <id> [name] [znajomy]`, `usun <id>`,
 `kanal sluchawki|v2k` (headphones/V2K channel),
-`kanal wycisz|wlacz` (mute/unmute), `koniec` (quit).
-Separate several argument commands with semicolons.
+`kanal wycisz|wlacz` (mute/unmute), `zgoda` (consent status),
+`zgoda wlacz [kind]` / `zgoda wylacz [kind]` (enable/disable
+background transmissions), `chatbot wlacz|wylacz|status`,
+`chatbot <text>`, `wiadomosc do chatbota <text>`, `koniec` (quit).
+Separate several argument commands with semicolons. The network
+is touched only by the chatbot after a deliberate enable and a
+user question (Chatbot section); the rest of the demo is offline.
 
 ## Rules and the ID rule (2026-12-23)
 
@@ -39,6 +44,15 @@ Separate several argument commands with semicolons.
   after the receiver accepts; hang up at any time. A stranger
   cannot interfere with someone else's book — there are no remote
   settings commands.
+- The owner/root is always local: every user on their own system
+  is an "Armani" (owner/root of their own system); there is no
+  global administrator and nobody from outside has ROOT_PERMISSION
+  in someone else's system. The name Armani in examples is an
+  example local user.
+- No outgoing transmission without the sender's consent (see the
+  Sender consent gate section): an explicit command is consent
+  for that one transmission; automatic/background ones need a
+  separate enable.
 - A user's primary ID is a network address from the ID type
   catalog below (MAC/IP/pager-capcode/FLEX/two-tone/APRS/
   Meshtastic/LoRa/Bluetooth/Zigbee/Thread/NFC/RFID/IMSI/ICCID/
@@ -47,7 +61,7 @@ Separate several argument commands with semicolons.
   validation and one canonical form (the same as in Python and
   Rust). An ID alone never lets a stranger connect — friend+enabled
   and receiver acceptance unchanged, and IDs never enter telemetry
-  (this port has no telemetry).
+  (`src/telemetry.js`, allowlist).
 - A phone number is an optional alternative ID: a user may set
   their own number (`id telefon <number>`), someone else may store
   it on the contact (`dodaj telefon <id> <number>`) and recognize/
@@ -152,10 +166,25 @@ primary network address (`isPrimaryNetworkId`).
   headphones, friend + acceptance + switch gate.
 - CLI commands (`src/commands.js`, `src/main.js`) and an in-memory
   transport for tests/demo (`src/transport.js`).
+- Sender consent gate (`src/sender-consent.js`): one-shot token
+  for an explicit command, automatic kinds off by default,
+  disabling clears the thought queue — see the Sender consent
+  gate section.
 - XCAP (`src/xcap.js`): RFC 4825 client with an injected
   transport (in-memory for tests, HTTP via built-in fetch),
   disabled by default without configuration, resource-lists and
   pres-rules (allow only friend+enabled) — see the XCAP section.
+- Chatbot (`src/chatbot.js`): a clearly labelled bot (id
+  `chatbot`, label "Chatbot (bot, nie człowiek)" — bot, not a
+  human), not a human and not a friend (the id is reserved in
+  the address book), disabled by default, enabled only by the
+  local owner, answering only an explicit user command with a
+  consent token for exactly that content, never writing/calling
+  first (no initiation API), with no access to the address
+  book/location/other conversations; DeepSeek backend
+  (OpenAI-compatible API, key only from `DEEPSEEK_API_KEY`,
+  model `deepseek-chat`, configurable endpoint), local Ollama,
+  or a fake for tests — see the Chatbot section.
 - Tests (`test/core.test.js`, `node:test` + `node:assert`):
   stranger rejected, no audio before acceptance, thought delivered
   after acceptance, muted V2K channel blocks, empty thought text
@@ -168,6 +197,17 @@ primary network address (`isPrimaryNetworkId`).
   (`test/xcap.test.js`): xcap ID validation, no configuration =
   disabled with zero transport calls, contact-list round-trip,
   pres-rules reject strangers, HTTP transport on a fetch stub.
+  Sender-consent tests (`test/sender-consent.test.js`): automatic
+  without consent blocked, explicit command passes, disabling
+  clears the queue with no resume, telemetry/XCAP send nothing
+  until enabled, `zgoda` command parser. Chatbot tests
+  (`test/chatbot.test.js`, fake backend and fetch stubs, no
+  network): disabled by default and never writes first, owner-only
+  enable, labelled reply in the system voice, unavailable without
+  a key, consent blocks without a token/for other content,
+  history cleared on disable, overlong text, DeepSeek/Ollama
+  request shapes with the key kept out of status, command parser
+  and the CLI demo.
 
 ## XCAP (RFC 4825)
 
@@ -176,7 +216,9 @@ The XCAP client in `src/xcap.js`, ID type `xcap:user@domain`
 by default: without deliberate configuration (server URL + user)
 it does nothing and never calls the transport, and nothing is
 sent without an explicit `get*`/`put*` call — no auto-sync, IDs
-never enter telemetry.
+never enter telemetry. With the `consent` option (sender
+consent gate) operations additionally need a deliberate
+`zgoda wlacz xcap`; until enabled, nothing is sent.
 
 ```js
 import { XcapClient } from './src/index.js';
@@ -204,6 +246,106 @@ built and parsed by a minimal parser for just these two formats
 a real IMS/XCAP server is untested; tests use the in-memory
 transport and a fetch stub.
 
+## Sender consent gate
+
+No outgoing transmission from the user without their consent
+(`src/sender-consent.js`, `SenderConsent`). An explicit
+`zadzwon`/`mysl`/`wiadomosc` command is consent for that one
+transmission: the gate issues a one-shot token, consumed on send
+(a thought queued waiting for the receiver's acceptance consumes
+it on delivery); the token cannot be reused or used for another
+kind. Automatic/background transmissions need a separate,
+deliberate enable and are off by default: the thought queue from
+a background source (`zgoda wlacz kolejka`), resend and automatic
+redial (`zgoda wlacz ponowna`), session telemetry
+(`zgoda wlacz telemetria`), XCAP through a client with the
+`consent` option (`zgoda wlacz xcap`); `zgoda wlacz` with no kind
+enables all of them, plain `zgoda` shows the state. In code:
+`Session` with the `consent` option, `{automatic: true}` variants
+of `sendThought`/`sendTextMessage`/`initiateCall`,
+`enableAutomatic`/`disableAutomatic`. `zgoda wylacz` turns the
+automatic kinds off, revokes tokens and clears the thought queue;
+re-enabling resumes nothing silently. The gate stands next to the
+friend+enabled and receiver-acceptance rules, it does not replace
+them.
+
+## Chatbot (a bot, not a human)
+
+The chatbot interface in `src/chatbot.js` — a clearly labelled
+bot (id `chatbot`, label "Chatbot (bot, nie człowiek)"), not a
+human and not a friend: the id is reserved in the address book,
+the bot has no friend relation and cannot be added as a contact.
+Disabled by default; only the local owner of their own system
+enables/disables it (`chatbot wlacz|wylacz|status`). Conversation
+only at the user's initiative: `chatbot <text>` or
+`wiadomosc do chatbota <text>`. The bot never writes or calls
+first — the module deliberately has no initiation API
+(send/call/initiate), no timer and no listener, and enabling and
+status send nothing. The bot has no access to the address book,
+location or other conversations: the constructor does not accept
+them, and the backend receives only a fixed system prompt, this
+chatbot session's history and the current text — no tools,
+contacts, IDs or device metadata.
+
+Sender consent: `ask(text, {token})` requires a one-shot
+explicit-command token bound to exactly that content and the
+recipient `chatbot` (`consent.grantExplicit('text',
+{recipientId: 'chatbot', text})`; the token holds only a SHA-256
+hash of the content). Without a token, with a token for other
+content/recipient, or with a spent token — blocked, and the
+backend is not called; the CLI issues the token from the explicit
+command. History lives only in session memory (max 20 messages),
+is cleared on disable, and the text limit is 1000 characters.
+The reply is labelled as the chatbot (`from`/`label`/`isBot`)
+and uses the system voice (`voice: 'system_tts'`), never the
+user's cloned voice.
+
+A backend is an interface (`kind`/`name`/`model`/`external`,
+`available`/`reason`, `status()`, `async complete(messages)`),
+zero dependencies, HTTP via the global fetch (Node >= 18):
+
+- DeepSeek (`DeepSeekChatbotBackend`, OpenAI-compatible API):
+  key only from the `DEEPSEEK_API_KEY` environment variable
+  (never from options, status or logs), model `deepseek-chat`
+  by default (`DEEPSEEK_MODEL`), configurable endpoint
+  (`DEEPSEEK_ENDPOINT`/`DEEPSEEK_BASE_URL`, default
+  `https://api.deepseek.com`, requests to `/chat/completions`).
+  Without a key/endpoint the backend is unavailable with a clear
+  reason and nothing is sent. The generic variant is
+  `OpenAICompatibleChatbotBackend` (key from `apiKeyEnv`).
+- Local Ollama (`OllamaChatbotBackend`): endpoint
+  `http://127.0.0.1:11434` by default (`OLLAMA_ENDPOINT`/
+  `OLLAMA_BASE_URL`/`OLLAMA_HOST`, requests to `/api/chat`),
+  model `llama3.2` by default (`OLLAMA_MODEL`), no API key.
+- `FakeChatbotBackend` for tests/demo, no network.
+
+In the CLI the environment picks the backend: `CHATBOT_BACKEND=
+deepseek|ollama|fake` (fake only when explicit); with no choice,
+DeepSeek when a key is present, Ollama when `OLLAMA_*` is set,
+otherwise DeepSeek unavailable without a key. The enable-time
+warning says it plainly: content sent to DeepSeek/an API goes to
+an external provider, local Ollama stays on the device (a remote
+Ollama endpoint is marked external).
+
+```js
+import { Chatbot, DeepSeekChatbotBackend, SenderConsent } from './src/index.js';
+const consent = new SenderConsent();
+const chatbot = new Chatbot({
+  backend: new DeepSeekChatbotBackend(), // key only from DEEPSEEK_API_KEY
+  consent,
+  ownerId: book.selfUser.id, // the local owner
+});
+chatbot.enable(book.selfUser.id); // returns the warning; sends nothing
+const text = 'cześć, kim jesteś?';
+const token = consent.grantExplicit('text', { recipientId: 'chatbot', text });
+const reply = await chatbot.ask(text, { token }); // labelled, system_tts
+chatbot.disable(book.selfUser.id); // clears the session history
+```
+
+Limitation: the real DeepSeek API and a real Ollama server are
+untested (no key/server in this environment); tests use the fake
+backend and fetch stubs, with no network.
+
 ## Py2node table
 
 | Python | Node |
@@ -229,6 +371,8 @@ transport and a fetch stub.
 | `voice_clone.py` (synthesis interface) | `src/voice.js: SenderVoiceProfile`, synthesizer interface |
 | `communicator.py: parse_thought_command` | `src/commands.js: parseCommand` |
 | `communicator.py: command_help_text` | `src/commands.js: helpText` |
+| sender consent gate 2026-12-23 | `src/sender-consent.js: SenderConsent` |
+| — (new Node module, no Python counterpart) | `src/chatbot.js: Chatbot` (DeepSeek/Ollama bot) |
 
 ## Rust2node table
 
@@ -243,6 +387,8 @@ transport and a fetch stub.
 | `voice_delivery.rs` | `voice-delivery.js` |
 | `transport.rs` | `transport.js` |
 | `commands.rs` | `commands.js` (+ dodaj adres/telefon, id telefon) |
+| — (new Node module) | `sender-consent.js` (sender consent gate) |
+| — (new Node module) | `chatbot.js` (labelled DeepSeek/Ollama bot) |
 | `main.rs` | `main.js` (arguments or REPL) |
 | `lib.rs` | `index.js` |
 | `tests/core.rs` | `test/core.test.js` |
@@ -270,6 +416,8 @@ Przypał).
 | `xcap.js: XcapClient` | `xcap.py: XcapClient` |
 | `telemetry.js: Telemetry`, allowlist | `telemetry.py: Telemetry`, allowlist |
 | `commands.js: parseCommand/helpText` | `communicator.py: parse_thought_command/command_help_text` |
+| `sender-consent.js: SenderConsent` | sender consent gate (Python counterpart) |
+| `chatbot.js: Chatbot`, DeepSeek/Ollama/fake backends | — (new Node module; no Python counterpart yet, to be ported) |
 | `transport.js: InMemoryTransport` | in-memory test transport in Python |
 | `test/*.test.js` | `tests/test_*.py` |
 
@@ -288,6 +436,8 @@ Przypał).
 | `telemetry.js: Telemetry` | `telemetry.rs: Telemetry` |
 | `transport.js` | `transport.rs` |
 | `commands.js` | `commands.rs` |
+| `sender-consent.js: SenderConsent` | sender consent gate (Rust counterpart) |
+| `chatbot.js: Chatbot`, DeepSeek/Ollama/fake backends | — (new Node module; no Rust counterpart yet, to be ported) |
 | `main.js` | `main.rs` |
 | `index.js` | `lib.rs` |
 | `test/core.test.js`, `test/parity.test.js` | `tests/core.rs`, `tests/parity.rs` |
@@ -314,6 +464,8 @@ toJSON/fromJSON):
 | `xcap.js: XcapClient` | `Xcap.kt: XcapClient` (+ `XcapHttp.kt` on JVM) |
 | `telemetry.js` | `Telemetry.kt` |
 | `transport.js` / `commands.js` / `main.js` | `Transport.kt` / `Commands.kt` / `Main.kt` |
+| `sender-consent.js: SenderConsent` | sender consent gate (Kotlin counterpart) |
+| `chatbot.js: Chatbot`, DeepSeek/Ollama/fake backends | — (new Node module; no Kotlin counterpart yet, to be ported) |
 | `test/core.test.js`, `test/parity.test.js` | `test/CoreTest.kt` |
 
 ## Not ported (yet)
@@ -333,24 +485,34 @@ toJSON/fromJSON):
   Przypał (its own `przypal/` directory in Python; here only
   the dogFlag/alertDistanceM book fields).
 - The ID type catalog is complete: 41 types like Python and
-  Rust, including satellite (satphone/iridium/...) and owner
+  Rust, including satellite (satphone/iridium/...) and local-owner
   IoT (mqtt/coap/...), with the same format validation.
-- Root/fakeroot permissions, login tokens, messenger contact
-  import, the flagged CLI from Python; the demo CLI uses an
+- Login tokens, messenger contact import, the flagged CLI from
+  Python. Owner/root permissions are local by design (every user
+  on their own system is an "Armani"; no global administrator,
+  nobody from outside has ROOT_PERMISSION in someone else's
+  system) — there is no global root/fakeroot to port. The demo
+  CLI uses an
   example book in code (the book has toJSON/fromJSON, but the demo
   does not load it from a file).
 
 ## What was tested
 
-- Here, in this environment (Node v24): `node --test` — 51 tests,
+- Here, in this environment (Node v24): `node --test` — 74 tests,
   all passing; `node src/main.js ksiazka`, the
   `mysl ...; odbierz; kanal v2k; kanal wycisz; rozlacz` scenario,
+  `zgoda; mysl czesc; zgoda wylacz; odbierz; rozlacz` (queue
+  cleared, nothing delivered),
+  `zgoda wlacz telemetria; wiadomosc cześć; zgoda wylacz telemetria`,
   `zadzwon do +48 600 100 200`, refusal for a contact (`ewa`),
-  and the stdin REPL.
+  the chatbot on the fake backend (`chatbot status; chatbot
+  wlacz; chatbot cześć; wiadomosc do chatbota hej; chatbot
+  wylacz`), and the stdin REPL.
 - Not tested: G54/Termux (`pkg install nodejs` and running on the
-  phone), other Node versions (declared >= 18), real network/
-  audio — this port has none, a real IMS/XCAP server (in-memory
-  transport and a fetch stub only).
+  phone), other Node versions (declared >= 18), real audio, a
+  real IMS/XCAP server (in-memory transport and a fetch stub
+  only), the real DeepSeek API (no key) and a real Ollama server
+  (fake backend and fetch stubs only, no network).
 
 This is not a complete 1:1 port of all of Python — it is the core
 with the same safety rules, ready to extend.

@@ -5,8 +5,11 @@
 // Prywatność i zgoda, jak w reszcie komunikatora:
 //   - domyślnie WYŁĄCZONY: bez świadomej konfiguracji (URL serwera
 //     XCAP + użytkownik) klient nic nie robi i nie woła transportu;
-//   - nic nie leci samo: jedyne operacje sieciowe to jawne wywołania
-//     get*/put* przez właściciela, nie ma auto-synchronizacji;
+//   - nic nie leci samo: nie ma auto-synchronizacji, a każde
+//     żądanie get*/put* przechodzi dodatkowo bramkę zgody nadawcy
+//     (kanał XCAP w SenderConsent, domyślnie wyłączony; włącza go
+//     tylko lokalny właściciel, np. `zgoda wlacz xcap`). Sama
+//     konfiguracja serwera nie jest zgodą na transmisję;
 //   - pres-rules mapują się na friend+enabled: allow tylko dla
 //     aktywnego znajomego z książki, każdy inny (kontakt, wyłączony,
 //     zablokowany, obcy spoza książki) dostaje odmowę — reguła allow
@@ -448,11 +451,16 @@ private val URI_SEGMENT_RE = Regex("""^[A-Za-z0-9][A-Za-z0-9._-]*$""")
  * na JVM wstrzyknij HttpXcapTransport (XcapHttp.kt), na Androidzie
  * własny transport (java.net.http tam nie istnieje). API
  * synchroniczne (patrz nagłówek).
+ *
+ * @param consent bramka zgody nadawcy: żądania wychodzą tylko przy
+ *   włączonym kanale XCAP (domyślnie wyłączony). Wyłączenie zgody
+ *   blokuje kolejne żądania od razu, bez cichego wznowienia.
  */
 class XcapClient(
     serverUrl: String? = null,
     user: String? = null,
     private var transport: XcapTransport? = null,
+    val consent: SenderConsent = SenderConsent(),
 ) {
     /** XCAP Root URI bez końcowych ukośników; null gdy wyłączony. */
     val serverUrl: String?
@@ -485,14 +493,30 @@ class XcapClient(
     }
 
     /** Czy klient ma kompletną konfigurację (URL serwera + użytkownik). */
-    val enabled: Boolean
+    val configured: Boolean
         get() = serverUrl != null && user != null
 
-    private fun requireEnabled() {
-        check(enabled) {
+    /**
+     * Czy żądania mogą wychodzić: kompletna konfiguracja i włączony
+     * kanał zgody nadawcy XCAP.
+     */
+    val enabled: Boolean
+        get() = configured && consent.isEnabled(BackgroundChannel.XCAP)
+
+    private fun requireConfigured() {
+        check(configured) {
             "XCAP wyłączony: podaj świadomie URL serwera i użytkownika " +
                 "(XcapClient(serverUrl, user)). Nic nie zostało wysłane."
         }
+    }
+
+    private fun requireEnabled() {
+        requireConfigured()
+        consent.require(
+            TransmissionOrigin.AUTOMATIC,
+            BackgroundChannel.XCAP,
+            "żądanie XCAP",
+        )
     }
 
     private fun activeTransport(): XcapTransport =
@@ -504,7 +528,9 @@ class XcapClient(
 
     /** URI dokumentu: {root}/{auid}/users/{xui}/{document} (RFC 4825). */
     fun documentUrl(auid: String, document: String = "index"): String {
-        requireEnabled()
+        // Samo zbudowanie URL to nie transmisja: zgoda bramkuje
+        // dopiero request() przed transportem.
+        requireConfigured()
         for (segment in listOf(auid, document)) {
             require(URI_SEGMENT_RE.matches(segment)) {
                 "Nieprawidłowy segment URI XCAP: \"$segment\"."

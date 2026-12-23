@@ -20,14 +20,20 @@ node src/main.js            # REPL ze stdin, komenda koniec kończy
 Na telefonie (Termux): `pkg install nodejs`, potem tak samo
 `cd node && node --test` / `node src/main.js`.
 
-CLI demo ma przykładową książkę (Armani/Bakita/Ewa/Jan) i komendy:
+CLI demo ma przykładową książkę (przykładowy użytkownik Armani
+jako lokalny właściciel oraz Bakita/Ewa/Jan) i komendy:
 `ksiazka`, `zadzwon do <id|adres|numer>`, `odbierz`, `odrzuc`,
 `rozlacz`, `mysl <tekst>`, `powiedz <tekst>`,
 `wiadomosc [do <cel>] <tekst>`, `dodaj adres <id> <adres>`,
 `dodaj telefon <id> <numer>`, `id telefon <numer>`,
 `id adres <adres>`, `dodaj <id> [nazwa] [znajomy]`, `usun <id>`,
-`kanal sluchawki|v2k`, `kanal wycisz|wlacz`, `koniec`.
-Kilka komend w argumentach rozdziel średnikiem.
+`kanal sluchawki|v2k`, `kanal wycisz|wlacz`, `zgoda`,
+`zgoda wlacz [rodzaj]`, `zgoda wylacz [rodzaj]`,
+`chatbot wlacz|wylacz|status`, `chatbot <tekst>`,
+`wiadomosc do chatbota <tekst>`, `koniec`.
+Kilka komend w argumentach rozdziel średnikiem. Sieć rusza
+tylko chatbot po świadomym włączeniu i pytaniu użytkownika
+(sekcja Chatbot); reszta demo działa offline.
 
 ## Reguły i reguła ID (2026-12-23)
 
@@ -35,6 +41,14 @@ Kilka komend w argumentach rozdziel średnikiem.
   (friend+enabled); domyślnie każdy jest disabled. Audio dopiero
   po akceptacji odbiorcy, rozłączenie w każdej chwili. Obcy nie
   ingeruje w cudzą książkę — nie ma zdalnych komend ustawień.
+- Właściciel/root jest zawsze lokalny: każdy użytkownik u siebie
+  jest „Armanim” (owner/root własnego systemu), brak globalnego
+  administratora i nikt z zewnątrz nie ma ROOT_PERMISSION
+  w cudzym systemie. Imię Armani w przykładach to przykładowy
+  lokalny użytkownik.
+- Żadna transmisja wychodząca bez zgody nadawcy (sekcja Bramka
+  zgody nadawcy): jawna komenda to zgoda na tę jedną transmisję,
+  automatyczne/w tle wymagają osobnego włączenia.
 - Podstawowe ID użytkownika to adres sieciowy z katalogu typów ID
   poniżej (MAC/IP/pager-capcode/FLEX/two-tone/APRS/Meshtastic/LoRa/
   Bluetooth/Zigbee/Thread/NFC/RFID/IMSI/ICCID/IMEI/SIP/XCAP/radiowe)
@@ -146,10 +160,24 @@ podstawowym adresem sieciowym (`isPrimaryNetworkId`).
   bramka znajomy + akceptacja + przełącznik.
 - Komendy CLI (`src/commands.js`, `src/main.js`) i transport
   w pamięci do testów/demo (`src/transport.js`).
+- Bramka zgody nadawcy (`src/sender-consent.js`): jednorazowy
+  token jawnej komendy, rodzaje automatyczne domyślnie wyłączone,
+  wyłączenie czyści kolejkę myśli — szczegóły w sekcji Bramka
+  zgody nadawcy.
 - XCAP (`src/xcap.js`): klient RFC 4825 z transportem wstrzykiwanym
   (pamięciowy do testów, HTTP przez wbudowany fetch), domyślnie
   wyłączony bez konfiguracji, resource-lists i pres-rules
   (allow tylko friend+enabled) — szczegóły w sekcji XCAP.
+- Chatbot (`src/chatbot.js`): wyraźnie oznaczony bot (id
+  `chatbot`, etykieta „Chatbot (bot, nie człowiek)”), nie człowiek
+  i nie znajomy (id zarezerwowane w książce), domyślnie
+  wyłączony, włącza tylko lokalny właściciel, odpowiada tylko
+  na jawną komendę użytkownika z tokenem zgody na dokładnie tę
+  treść, nigdy nie pisze/dzwoni pierwszy (brak API inicjowania),
+  bez dostępu do książki/lokalizacji/innych rozmów; backend
+  DeepSeek (API zgodne z OpenAI, klucz tylko z `DEEPSEEK_API_KEY`,
+  model `deepseek-chat`, endpoint konfigurowalny), lokalna
+  Ollama albo fake do testów — szczegóły w sekcji Chatbot.
 - Testy (`test/core.test.js`, `node:test` + `node:assert`):
   obcy odrzucony, brak audio przed akceptacją, myśl po akceptacji
   dostarczana, kanał V2K wyłączony blokuje, pusty tekst myśli
@@ -162,6 +190,16 @@ podstawowym adresem sieciowym (`isPrimaryNetworkId`).
   (`test/xcap.test.js`): walidacja ID xcap:, brak konfiguracji =
   wyłączone i zero wywołań transportu, round-trip listy kontaktów,
   pres-rules odrzucają obcego, transport HTTP na atrapie fetch.
+  Testy bramki zgody (`test/sender-consent.test.js`): automatyczne
+  bez zgody zablokowane, jawna komenda przechodzi, wyłączenie
+  czyści kolejkę bez wznowienia, telemetria/XCAP bez włączenia
+  nic nie wysyłają, parser komendy zgoda. Testy chatbota
+  (`test/chatbot.test.js`, fake backend i atrapy fetch, bez
+  sieci): domyślnie wyłączony i nie pisze pierwszy, włącza tylko
+  właściciel, odpowiedź oznaczona głosem systemowym, bez klucza
+  niedostępny, zgoda blokuje bez tokenu/innej treści, historia
+  czyszczona przy wyłączeniu, za długi tekst, kształt żądań
+  DeepSeek/Ollama i klucz poza statusem, parser komend i CLI demo.
 
 ## XCAP (RFC 4825)
 
@@ -170,7 +208,9 @@ Klient XCAP w `src/xcap.js`, typ ID `xcap:uzytkownik@domena`
 w Pythonie). Domyślnie wyłączony: bez świadomej konfiguracji
 (URL serwera + użytkownik) nic nie robi i nie woła transportu,
 a nic nie leci bez jawnego wywołania `get*`/`put*` — nie ma
-auto-synchronizacji, ID nie trafia do telemetrii.
+auto-synchronizacji, ID nie trafia do telemetrii. Z opcją
+`consent` (bramka zgody nadawcy) operacje wymagają dodatkowo
+świadomego `zgoda wlacz xcap`; bez włączenia nic nie wychodzi.
 
 ```js
 import { XcapClient } from './src/index.js';
@@ -198,6 +238,104 @@ i parsuje własny minimalny parser tylko dla tych dwóch formatów
 Ograniczenie: prawdziwy serwer IMS/XCAP nieprzetestowany; testy
 używają transportu pamięciowego i atrapy fetch.
 
+## Bramka zgody nadawcy
+
+Żadna transmisja wychodząca od użytkownika bez jego zgody
+(`src/sender-consent.js`, `SenderConsent`). Jawna komenda
+`zadzwon`/`mysl`/`wiadomosc` jest zgodą na tę jedną transmisję:
+bramka wydaje jednorazowy token, zużywany przy wysyłce (myśl
+czekająca w kolejce na akceptację odbiorcy zużywa go przy
+dostarczeniu), tokenu nie da się użyć drugi raz ani do innego
+rodzaju. Transmisje automatyczne/w tle wymagają osobnego,
+świadomego włączenia i są domyślnie wyłączone: kolejka myśli ze
+źródła w tle (`zgoda wlacz kolejka`), ponowna wysyłka
+i automatyczne oddzwonienie (`zgoda wlacz ponowna`), telemetria
+sesji (`zgoda wlacz telemetria`), XCAP przez klienta z opcją
+`consent` (`zgoda wlacz xcap`); `zgoda wlacz` bez rodzaju włącza
+wszystkie, sama `zgoda` pokazuje stan. W kodzie: `Session`
+z opcją `consent`, warianty `sendThought`/`sendTextMessage`/
+`initiateCall` z `{automatic: true}`, `enableAutomatic`/
+`disableAutomatic`. `zgoda wylacz` gasi rodzaje automatyczne,
+unieważnia tokeny i czyści kolejkę myśli; ponowne włączenie
+niczego nie wznawia po cichu. Bramka stoi obok reguł
+friend+enabled i akceptacji odbiorcy, ich nie zastępuje.
+
+## Chatbot (bot, nie człowiek)
+
+Interfejs chatbota w `src/chatbot.js` — wyraźnie oznaczony bot
+(id `chatbot`, etykieta „Chatbot (bot, nie człowiek)”), nie
+człowiek i nie znajomy: id jest zarezerwowane w książce
+adresowej, bot nie ma relacji friend i nie da się go dodać jako
+kontaktu. Domyślnie wyłączony; włącza i wyłącza go tylko lokalny
+właściciel własnego systemu (`chatbot wlacz|wylacz|status`).
+Rozmowa tylko z inicjatywy użytkownika: `chatbot <tekst>` albo
+`wiadomosc do chatbota <tekst>`. Bot nigdy nie pisze ani nie
+dzwoni pierwszy — moduł celowo nie ma API inicjowania
+(send/call/initiate), timera ani nasłuchu, a włączenie i status
+nic nie wysyłają. Bot nie ma dostępu do książki adresowej,
+lokalizacji ani innych rozmów: konstruktor ich nie przyjmuje,
+a do backendu idzie tylko stały prompt systemowy, historia tej
+sesji chatbota i bieżący tekst — żadnych narzędzi, kontaktów,
+ID ani metadanych urządzenia.
+
+Zgoda nadawcy: `ask(tekst, {token})` wymaga jednorazowego tokenu
+jawnej komendy związanego z dokładnie tą treścią i odbiorcą
+`chatbot` (`consent.grantExplicit('text', {recipientId:
+'chatbot', text})`, w tokenie tylko skrót SHA-256 treści). Bez
+tokenu, z tokenem na inną treść/odbiorcę albo zużytym — blokada
+i backend nie jest wołany; CLI wydaje token z jawnej komendy.
+Historia tylko w pamięci sesji (maks. 20 wiadomości), czyszczona
+przy wyłączeniu, limit tekstu 1000 znaków. Odpowiedź jest
+oznaczona jako chatbot (`from`/`label`/`isBot`) i ma głos
+systemowy (`voice: 'system_tts'`), nigdy sklonowany głos
+użytkownika.
+
+Backend to interfejs (`kind`/`name`/`model`/`external`,
+`available`/`reason`, `status()`, `async complete(messages)`),
+zero zależności, HTTP przez globalny fetch (Node >= 18):
+
+- DeepSeek (`DeepSeekChatbotBackend`, API zgodne z OpenAI):
+  klucz tylko ze zmiennej środowiskowej `DEEPSEEK_API_KEY`
+  (nigdy z opcji, statusu ani logów), model domyślnie
+  `deepseek-chat` (`DEEPSEEK_MODEL`), endpoint konfigurowalny
+  (`DEEPSEEK_ENDPOINT`/`DEEPSEEK_BASE_URL`, domyślnie
+  `https://api.deepseek.com`, żądanie na `/chat/completions`).
+  Bez klucza/endpointu backend jest niedostępny z jasnym powodem
+  i nic nie wychodzi. Ogólny wariant to
+  `OpenAICompatibleChatbotBackend` (klucz z `apiKeyEnv`).
+- Ollama lokalnie (`OllamaChatbotBackend`): endpoint domyślnie
+  `http://127.0.0.1:11434` (`OLLAMA_ENDPOINT`/`OLLAMA_BASE_URL`/
+  `OLLAMA_HOST`, żądanie na `/api/chat`), model domyślnie
+  `llama3.2` (`OLLAMA_MODEL`), bez klucza API.
+- `FakeChatbotBackend` do testów/demo, bez sieci.
+
+W CLI backend wybiera środowisko: `CHATBOT_BACKEND=
+deepseek|ollama|fake` (fake tylko jawnie); bez wyboru DeepSeek,
+gdy jest klucz, Ollama, gdy ustawiono `OLLAMA_*`, inaczej
+DeepSeek niedostępny bez klucza. Ostrzeżenie przy włączeniu mówi
+wprost: treść do DeepSeek/API idzie do zewnętrznego dostawcy,
+Ollama lokalnie zostaje na urządzeniu (zdalny endpoint Ollamy
+jest oznaczony jako zewnętrzny).
+
+```js
+import { Chatbot, DeepSeekChatbotBackend, SenderConsent } from './src/index.js';
+const consent = new SenderConsent();
+const chatbot = new Chatbot({
+  backend: new DeepSeekChatbotBackend(), // klucz tylko z DEEPSEEK_API_KEY
+  consent,
+  ownerId: book.selfUser.id, // lokalny właściciel
+});
+chatbot.enable(book.selfUser.id); // zwraca ostrzeżenie; nic nie wysyła
+const text = 'cześć, kim jesteś?';
+const token = consent.grantExplicit('text', { recipientId: 'chatbot', text });
+const reply = await chatbot.ask(text, { token }); // oznaczona, system_tts
+chatbot.disable(book.selfUser.id); // czyści historię sesji
+```
+
+Ograniczenie: prawdziwe API DeepSeek i prawdziwy serwer Ollama
+nieprzetestowane (brak klucza/serwera w tym środowisku); testy
+używają fake backendu i atrap fetch, bez sieci.
+
 ## Tabela Py2node
 
 | Python | Node |
@@ -223,6 +361,8 @@ używają transportu pamięciowego i atrapy fetch.
 | `voice_clone.py` (interfejs syntezy) | `src/voice.js: SenderVoiceProfile`, syntezator jako interfejs |
 | `communicator.py: parse_thought_command` | `src/commands.js: parseCommand` |
 | `communicator.py: command_help_text` | `src/commands.js: helpText` |
+| bramka zgody nadawcy 2026-12-23 | `src/sender-consent.js: SenderConsent` |
+| — (nowy moduł Node, brak odpowiednika w Pythonie) | `src/chatbot.js: Chatbot` (bot DeepSeek/Ollama) |
 
 ## Tabela Rust2node
 
@@ -236,7 +376,9 @@ używają transportu pamięciowego i atrapy fetch.
 | `voice.rs` | `voice.js` (+ `FakeSynthesizer`) |
 | `voice_delivery.rs` | `voice-delivery.js` |
 | `transport.rs` | `transport.js` |
-| `commands.rs` | `commands.js` (+ dodaj adres/telefon, id telefon) |
+| `commands.rs` | `commands.js` (+ dodaj adres/telefon, id telefon, zgoda) |
+| — (nowy moduł Node) | `sender-consent.js` (bramka zgody nadawcy) |
+| — (nowy moduł Node) | `chatbot.js` (oznaczony bot DeepSeek/Ollama) |
 | `main.rs` | `main.js` (argumenty albo REPL) |
 | `lib.rs` | `index.js` |
 | `tests/core.rs` | `test/core.test.js` |
@@ -263,6 +405,8 @@ więcej (kryptografia sieciowa, GUI, ASR, Fish/Piper, Przypał).
 | `xcap.js: XcapClient` | `xcap.py: XcapClient` |
 | `telemetry.js: Telemetry`, biała lista | `telemetry.py: Telemetry`, biała lista |
 | `commands.js: parseCommand/helpText` | `communicator.py: parse_thought_command/command_help_text` |
+| `sender-consent.js: SenderConsent` | bramka zgody nadawcy (odpowiednik w Pythonie) |
+| `chatbot.js: Chatbot`, backendy DeepSeek/Ollama/fake | — (nowy moduł Node; brak odpowiednika w Pythonie, do przeportowania) |
 | `transport.js: InMemoryTransport` | transport w pamięci do testów w Pythonie |
 | `test/*.test.js` | `tests/test_*.py` |
 
@@ -281,6 +425,8 @@ więcej (kryptografia sieciowa, GUI, ASR, Fish/Piper, Przypał).
 | `telemetry.js: Telemetry` | `telemetry.rs: Telemetry` |
 | `transport.js` | `transport.rs` |
 | `commands.js` | `commands.rs` |
+| `sender-consent.js: SenderConsent` | bramka zgody nadawcy (odpowiednik w Rust) |
+| `chatbot.js: Chatbot`, backendy DeepSeek/Ollama/fake | — (nowy moduł Node; brak odpowiednika w Rust, do przeportowania) |
 | `main.js` | `main.rs` |
 | `index.js` | `lib.rs` |
 | `test/core.test.js`, `test/parity.test.js` | `tests/core.rs`, `tests/parity.rs` |
@@ -305,6 +451,8 @@ wstrzykiwanym, książka toMap/fromMap zamiast toJSON/fromJSON):
 | `xcap.js: XcapClient` | `Xcap.kt: XcapClient` (+ `XcapHttp.kt` na JVM) |
 | `telemetry.js` | `Telemetry.kt` |
 | `transport.js` / `commands.js` / `main.js` | `Transport.kt` / `Commands.kt` / `Main.kt` |
+| `sender-consent.js: SenderConsent` | bramka zgody nadawcy (odpowiednik w Kotlinie) |
+| `chatbot.js: Chatbot`, backendy DeepSeek/Ollama/fake | — (nowy moduł Node; brak odpowiednika w Kotlinie, do przeportowania) |
 | `test/core.test.js`, `test/parity.test.js` | `test/CoreTest.kt` |
 
 ## Nieprzeportowane (jeszcze)
@@ -325,24 +473,34 @@ wstrzykiwanym, książka toMap/fromMap zamiast toJSON/fromJSON):
   pola dogFlag/alertDistanceM w książce).
 - Katalog typów ID jest kompletny: 41 typów jak w Pythonie
   i Rust, w tym satelitarne (satphone/iridium/...) i IoT
-  właściciela (mqtt/coap/...), z tą samą walidacją formatu.
-- Uprawnienia root/fakeroot, tokeny logowania, import kontaktów
-  z komunikatorów, CLI z flagami jak w Pythonie; demo CLI używa
+  lokalnego właściciela (mqtt/coap/...), z tą samą walidacją formatu.
+- Tokeny logowania, import kontaktów
+  z komunikatorów, CLI z flagami jak w Pythonie. Uprawnienia
+  owner/root są z zasady lokalne (każdy użytkownik u siebie jest
+  „Armanim”, brak globalnego administratora, nikt z zewnątrz nie
+  ma ROOT_PERMISSION w cudzym systemie) — globalnego root/fakeroot
+  nie ma i nie jest to brak do przeportowania. Demo CLI używa
   przykładowej książki w kodzie (książka ma toJSON/fromJSON,
   ale demo jej nie wczytuje z pliku).
 
 ## Co przetestowano
 
-- Tutaj, w tym środowisku (Node v24): `node --test` — 51 testów,
+- Tutaj, w tym środowisku (Node v24): `node --test` — 74 testy,
   wszystkie przechodzą; `node src/main.js ksiazka`, scenariusz
   `mysl ...; odbierz; kanal v2k; kanal wycisz; rozlacz`,
-  `zadzwon do +48 600 100 200`, odmowa dla kontaktu (`ewa`)
+  `zgoda; mysl czesc; zgoda wylacz; odbierz; rozlacz`
+  (kolejka wyczyszczona, nic nie dostarczone),
+  `zgoda wlacz telemetria; wiadomosc cześć; zgoda wylacz telemetria`,
+  `zadzwon do +48 600 100 200`, odmowa dla kontaktu (`ewa`),
+  chatbot na fake backendzie (`chatbot status; chatbot wlacz;
+  chatbot cześć; wiadomosc do chatbota hej; chatbot wylacz`)
   i REPL ze stdin.
 - Nie przetestowano: G54/Termux (instalacja `pkg install nodejs`
   i uruchomienie na telefonie), inne wersje Node (deklarowane
-  >= 18), prawdziwa sieć/audio — ich w tym porcie nie ma,
-  prawdziwy serwer IMS/XCAP (tylko transport pamięciowy
-  i atrapa fetch).
+  >= 18), prawdziwe audio, prawdziwy serwer IMS/XCAP (tylko
+  transport pamięciowy i atrapa fetch), prawdziwe API DeepSeek
+  (brak klucza) ani prawdziwy serwer Ollama (tylko fake backend
+  i atrapy fetch, bez sieci).
 
 To nie jest kompletny port 1:1 całego Pythona — to rdzeń
 z tymi samymi regułami bezpieczeństwa, gotowy do rozbudowy.

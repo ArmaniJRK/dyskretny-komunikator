@@ -217,7 +217,8 @@ export class Telemetry {
 }
 
 // ---------------------------------------------------------------------------
-// Globalna instancja: domyślnie wyłączona, konfiguruje ją wywołujący
+// Instancja procesu (nie żaden globalny administrator): domyślnie
+// wyłączona, konfiguruje ją lokalny właściciel/wywołujący
 // (telemetry.py: get_telemetry / set_telemetry / configure_telemetry)
 // ---------------------------------------------------------------------------
 
@@ -233,7 +234,7 @@ export function setTelemetry(telemetry) {
 }
 
 /**
- * Buduje i ustawia globalną telemetrię. enabled pominięte
+ * Buduje i ustawia telemetrię procesu. enabled pominięte
  * oznacza decyzję ze zmiennej COMMUNICATOR_TELEMETRY
  * (domyślnie wyłączone).
  */

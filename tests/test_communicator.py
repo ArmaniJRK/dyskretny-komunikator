@@ -300,8 +300,9 @@ class NetworkIdTests(unittest.TestCase):
         self.assertEqual(updated.network_id, "02:00:00:00:00:42")
 
     def test_everyone_adds_addresses_freely_in_own_system(self):
-        # Jan jest fakerootem tylko we własnym systemie i swobodnie
-        # zarządza adresami we własnej książce.
+        # Jan jest właścicielem/rootem tylko we własnym systemie
+        # (u siebie jest tym "Armanim") i swobodnie zarządza
+        # adresami we własnej książce.
         book = AddressBook.from_dict({
             "self": {"id": "jan", "display_name": "Jan",
                      "network_id": "02:00:00:00:00:03"},
@@ -309,7 +310,8 @@ class NetworkIdTests(unittest.TestCase):
                        "address": "192.168.1.24",
                        "network_id": "02:00:00:00:00:02"}],
         })
-        self.assertTrue(book.self_user.has_fakeroot_permissions)
+        self.assertTrue(book.self_user.has_root_permissions)
+        self.assertTrue(book.self_user.has_permission(ROOT_PERMISSION))
         self.assertEqual(book.admin_id, "jan")
         updated = book.set_network_id("bakita", "02:00:00:00:00:42")
         self.assertEqual(updated.network_id, "02:00:00:00:00:42")
@@ -318,7 +320,15 @@ class NetworkIdTests(unittest.TestCase):
             network_id="02:00:00:00:00:43"))
         self.assertEqual(added.network_id, "02:00:00:00:00:43")
 
-    def test_fakeroot_only_in_own_system(self):
+    def test_foreign_entry_with_root_has_no_power(self):
+        # Cudzy wpis z ROOT_PERMISSION w książce właściciela
+        # lokalnego jest odrzucany i nie daje żadnej władzy.
+        stranger = UserProfile(
+            id="bakita", display_name="Bakita",
+            relation=Relation.FRIEND,
+            permissions=(ROOT_PERMISSION, WRITE_EXTERNAL_STORAGE))
+        self.assertFalse(stranger.has_root_permissions)
+        self.assertFalse(stranger.has_owner_permissions)
         with self.assertRaises(ValueError):
             AddressBook.from_dict({
                 "self": {"id": "armani", "network_id": "02:00:00:00:00:01",
@@ -331,23 +341,45 @@ class NetworkIdTests(unittest.TestCase):
                                            WRITE_EXTERNAL_STORAGE]}],
             })
 
-    def test_no_admin_transfer_armani_root_others_fakeroot(self):
+    def test_no_admin_transfer_local_owner_root(self):
         book = example_address_book()
         self.assertTrue(book.self_user.has_root_permissions)
-        # Nie ma przekazywania administracji.
+        # Nie ma przekazywania administracji ani globalnego roota.
         with self.assertRaises(PermissionError):
             book.set_admin("bakita")
-
-    def test_armani_has_root_others_fakeroot(self):
-        armani = example_address_book().self_user
-        self.assertTrue(armani.has_root_permissions)
-        self.assertFalse(armani.has_fakeroot_permissions)
         jan_book = AddressBook.from_dict({
             "self": {"id": "jan", "display_name": "Jan",
                      "network_id": "02:00:00:00:00:03"},
             "users": []})
-        self.assertTrue(jan_book.self_user.has_fakeroot_permissions)
-        self.assertFalse(jan_book.self_user.has_root_permissions)
+        with self.assertRaises(PermissionError):
+            jan_book.set_admin("armani")
+
+    def test_local_owner_has_root_in_own_system(self):
+        # Każdy użytkownik jest u siebie tym "Armanim": właściciel
+        # lokalny (self_user) ma prawdziwe ROOT_PERMISSION tylko
+        # we własnym systemie, niezależnie od id.
+        armani = example_address_book().self_user
+        self.assertTrue(armani.has_root_permissions)
+        jan_book = AddressBook.from_dict({
+            "self": {"id": "jan", "display_name": "Jan",
+                     "network_id": "02:00:00:00:00:03"},
+            "users": []})
+        self.assertTrue(jan_book.self_user.has_root_permissions)
+        self.assertTrue(
+            jan_book.self_user.has_permission(ROOT_PERMISSION))
+        # Historyczne FAKEROOT ze starej książki mapuje się na
+        # ROOT właściciela lokalnego.
+        legacy_book = AddressBook.from_dict({
+            "self": {"id": "zofia", "display_name": "Zofia",
+                     "network_id": "02:00:00:00:00:07",
+                     "permissions": [FAKEROOT_PERMISSION,
+                                     WRITE_EXTERNAL_STORAGE]},
+            "users": []})
+        self.assertTrue(legacy_book.self_user.has_root_permissions)
+        self.assertIn(ROOT_PERMISSION,
+                      legacy_book.self_user.permissions)
+        self.assertNotIn(FAKEROOT_PERMISSION,
+                         legacy_book.self_user.permissions)
 
     def test_remote_settings_commands_are_rejected(self):
         # Obcy nie ingeruje w cudzą książkę/system: protokół przyjmuje

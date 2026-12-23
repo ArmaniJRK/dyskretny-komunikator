@@ -9,18 +9,39 @@
 //   node src/main.js "mysl czesc; odbierz; rozlacz"
 //   node src/main.js            (REPL, komenda koniec kończy)
 //
-// Przykładowa książka pokazuje regułę ID: Armani ma tylko adres
-// sieciowy MAC (bez telefonu), Bakita ma MAC i opcjonalny numer,
-// Jan ma pager i jest domyślnie disabled, Ewa to kontakt bez
-// prawa połączenia.
+// Przykładowa książka pokazuje regułę ID: przykładowy użytkownik
+// Armani (lokalny właściciel, owner/root u siebie — każdy
+// użytkownik u siebie jest takim „Armanim”, brak globalnego
+// administratora i nikt z zewnątrz nie ma ROOT_PERMISSION
+// w cudzym systemie) ma tylko adres sieciowy MAC (bez telefonu),
+// Bakita ma MAC i opcjonalny numer, Jan ma pager i jest domyślnie
+// disabled, Ewa to kontakt bez prawa połączenia.
+//
+// Bramka zgody nadawcy: jawne komendy zadzwon/mysl/wiadomosc to
+// zgoda na tę jedną transmisję; automatyczne/w tle (kolejka
+// myśli, ponowna wysyłka, telemetria, XCAP) są domyślnie
+// wyłączone i włącza je komenda zgoda wlacz [rodzaj], a zgoda
+// wylacz gasi je i czyści kolejkę myśli (sender-consent.js).
+//
+// Chatbot (chatbot.js): oznaczony bot, nie człowiek i nie
+// znajomy, domyślnie wyłączony (chatbot wlacz|wylacz|status,
+// chatbot <tekst>, wiadomosc do chatbota <tekst>). Backend ze
+// środowiska: CHATBOT_BACKEND=deepseek|ollama|fake, klucz tylko
+// z DEEPSEEK_API_KEY, model/endpoint DeepSeek i Ollamy
+// konfigurowalne zmiennymi (patrz README). Pytanie dostaje token
+// zgody na dokładnie tę treść do "chatbot"; bot nigdy nie pisze
+// pierwszy, odpowiedź jest oznaczona i głosem systemowym.
 
 import { createInterface } from 'node:readline';
 
 import {
   AddressBook, Relation, User, relationLabelPl,
 } from './address-book.js';
+import { Chatbot, createChatbotBackendFromEnv } from './chatbot.js';
 import { helpText, parseCommand } from './commands.js';
+import { SenderConsent } from './sender-consent.js';
 import { Session } from './session.js';
+import { Telemetry } from './telemetry.js';
 import { InMemoryTransport } from './transport.js';
 import { FakeSynthesizer, SenderVoiceProfile } from './voice.js';
 import {
@@ -74,6 +95,19 @@ class Demo {
     });
     this.transport = new InMemoryTransport();
     this.synthesizer = new FakeSynthesizer();
+    // Bramka zgody i telemetria współdzielone między sesjami:
+    // przełączenie rozmówcy nie resetuje zgody ani jej nie włącza.
+    // Telemetria startuje wyłączona; zgoda wlacz telemetria
+    // włącza ją świadomie (rekordy lokalnie, do konsoli).
+    this.consent = new SenderConsent();
+    this.telemetry = new Telemetry({ enabled: false });
+    // Chatbot: domyślnie wyłączony, włącza go lokalny właściciel
+    // książki; backend ze środowiska (bez klucza niedostępny).
+    this.chatbot = new Chatbot({
+      backend: createChatbotBackendFromEnv(),
+      consent: this.consent,
+      ownerId: this.book.selfUser.id,
+    });
     this.session = this.#newSession('bakita');
   }
 
@@ -87,7 +121,26 @@ class Demo {
         this.book.selfUser.id, this.book.selfUser.displayName,
       ),
       voiceRouter: this.router,
+      telemetry: this.telemetry,
+      consent: this.consent,
     });
+  }
+
+  printConsent() {
+    const labels = {
+      'queued-thought': 'kolejka myśli',
+      retry: 'ponowna wysyłka',
+      telemetry: 'telemetria',
+      xcap: 'XCAP',
+    };
+    const { automatic } = this.consent.status();
+    console.log(
+      'Zgoda na transmisje automatyczne/w tle (jawne komendy '
+      + 'zadzwon/mysl/wiadomosc zawsze są zgodą na tę jedną):',
+    );
+    for (const [kind, enabled] of Object.entries(automatic)) {
+      console.log(`  ${labels[kind]}: ${enabled ? 'WŁĄCZONA' : 'wyłączona'}`);
+    }
   }
 
   printBook() {
@@ -102,8 +155,23 @@ class Demo {
     for (const user of this.book.users.values()) console.log(format(user));
   }
 
+  printChatbotStatus() {
+    const status = this.chatbot.status();
+    const { backend } = status;
+    console.log(
+      `${status.label}: ${status.enabled ? 'WŁĄCZONY' : 'wyłączony'}`
+      + `, backend ${backend.name}`
+      + `${backend.model ? ` (${backend.model})` : ''}`
+      + `, ${backend.external ? 'zewnętrzny' : 'lokalny'}`
+      + `, dostępny: ${backend.available ? 'TAK' : 'NIE'}`
+      + `${backend.reason ? ` (${backend.reason})` : ''}`
+      + `, historia sesji: ${status.historyLength}`
+      + ', głos odpowiedzi: systemowy (nie sklonowany).',
+    );
+  }
+
   /** Wykonuje jedną komendę; zwraca false, gdy demo ma się skończyć. */
-  run(line) {
+  async run(line) {
     const parsed = parseCommand(line);
     switch (parsed.command) {
       case 'quit':
@@ -247,6 +315,63 @@ class Demo {
         console.log(`Zdjęto flagę psów z ${user.id}.`);
         break;
       }
+      case 'consent': {
+        if (parsed.argument === 'enable') {
+          const enabled = this.consent.enable(parsed.text ?? 'all');
+          if (enabled.includes('telemetry')) this.telemetry.enabled = true;
+          console.log(
+            `Zgoda włączona: ${enabled.join(', ')}. `
+            + 'Transmisje automatyczne tego rodzaju mogą wychodzić.',
+          );
+        } else if (parsed.argument === 'disable') {
+          const queuedBefore = this.session.thoughts.pending;
+          const { disabled } = this.consent.disable(parsed.text ?? 'all');
+          if (disabled.includes('telemetry')) {
+            this.telemetry.enabled = false;
+          }
+          const cleared = queuedBefore - this.session.thoughts.pending;
+          console.log(
+            `Zgoda wyłączona: ${disabled.join(', ')}. `
+            + (cleared > 0
+              ? `Kolejka myśli wyczyszczona (${cleared}). `
+              : '')
+            + 'Nic nie wznowi się po cichu.',
+          );
+        }
+        this.printConsent();
+        break;
+      }
+      case 'chatbot': {
+        if (parsed.argument === 'enable') {
+          const { warning } = this.chatbot.enable(this.book.selfUser.id);
+          console.log(warning);
+        } else if (parsed.argument === 'disable') {
+          const { cleared } = this.chatbot.disable(this.book.selfUser.id);
+          console.log(
+            'Chatbot wyłączony; historia sesji wyczyszczona'
+            + `${cleared > 0 ? ` (${cleared})` : ''}.`,
+          );
+        }
+        this.printChatbotStatus();
+        break;
+      }
+      case 'chatbot_ask': {
+        // Jawna komenda użytkownika = token zgody na dokładnie
+        // tę treść do odbiorcy "chatbot"; bez włączenia/dostępnego
+        // backendu ask blokuje i nic nie wychodzi.
+        const token = this.consent.grantExplicit('text', {
+          recipientId: 'chatbot',
+          text: parsed.text,
+        });
+        try {
+          const reply = await this.chatbot.ask(parsed.text, { token });
+          console.log(`[${reply.label}] ${reply.text}`);
+        } catch (error) {
+          this.consent.revoke(token); // zużyty token: revoke to no-op
+          throw error;
+        }
+        break;
+      }
       case 'voice_channel': {
         if (parsed.argument === 'mute') {
           this.router.setEnabled(this.router.preferred, false);
@@ -281,10 +406,10 @@ class Demo {
   }
 }
 
-function main() {
+async function main() {
   const demo = new Demo();
   const args = process.argv.slice(2);
-  console.log('Dyskretny komunikator (port Node, rdzeń bez sieci).');
+  console.log('Dyskretny komunikator (port Node; sieć tylko chatbot po włączeniu i pytaniu).');
   console.log('Rozmówca (znajomy): bakita. Stan: disabled.');
 
   if (args.length > 0) {
@@ -298,7 +423,7 @@ function main() {
       .filter(Boolean);
     for (const command of commands) {
       try {
-        if (!demo.run(command)) break;
+        if (!await demo.run(command)) break;
       } catch (error) {
         console.error(`Błąd: ${error.message}`);
         process.exitCode = 1;
@@ -312,10 +437,11 @@ function main() {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   rl.setPrompt('> ');
   rl.prompt();
-  rl.on('line', (line) => {
+  rl.on('line', async (line) => {
+    rl.pause(); // komendy po kolei, także async chatbot
     let keepGoing = true;
     try {
-      keepGoing = demo.run(line);
+      keepGoing = await demo.run(line);
     } catch (error) {
       console.log(`Błąd: ${error.message}`);
     }
@@ -323,6 +449,7 @@ function main() {
       rl.close();
       return;
     }
+    rl.resume();
     rl.prompt();
   });
 }

@@ -9,8 +9,9 @@ Why: a native Android app without Termux — the same core
 runs on the JVM (desktop/tests/CLI demo) and is shared
 with the `android/` app through `sourceSets` in
 `android/app/build.gradle` (only `Main.kt`, the JVM CLI demo,
-and `XcapHttp.kt` are excluded, because `java.net.http` does not exist on
-Android; the app injects its own XCAP transport).
+and `XcapHttp.kt` and `ChatbotHttp.kt` are excluded, because
+`java.net.http` does not exist on Android; the app injects its own
+XCAP transport and its own chatbot backend).
 
 ```bash
 cd kotlin
@@ -28,7 +29,10 @@ address book (Armani/Bakita/Ewa/Jan) and commands like Node/Rust:
 `wiadomosc [do <cel>] <tekst>`, `dodaj adres <id> <adres>`,
 `dodaj telefon <id> <numer>`, `id telefon <numer>`,
 `id adres <adres>`, `dodaj <id> [nazwa] [znajomy]`, `usun <id>`,
-`kanal sluchawki|v2k`, `kanal wycisz|wlacz`, `koniec`.
+`kanal sluchawki|v2k`, `kanal wycisz|wlacz`, `zgoda`,
+`zgoda wlacz|wylacz [kanal]`, `chatbot status`,
+`chatbot wlacz|wylacz`, `chatbot <tekst>`,
+`wiadomosc do chatbota <tekst>`, `koniec`.
 Separate several commands in the arguments with a semicolon.
 
 ## Rules and the ID rule (2026-12-23)
@@ -40,6 +44,10 @@ The same as in Python/Rust/Node, enforced in code:
   after the receiver accepts, hang up at any time. A stranger
   does not interfere with someone else's book — there are no
   remote settings commands.
+- The owner/root is always local: every user is the "Armani" of
+  their own system (the demo book has Armani as the example local
+  owner), there is no global administrator, and nobody from
+  outside has ROOT_PERMISSION in someone else's system.
 - A user's primary ID is a network address from the catalog of 41
   ID types (`ID_TYPE_CATALOG` in `NetworkId.kt`: MAC/IP/pager-
   capcode/FLEX/two-tone/APRS/Meshtastic/LoRa/Bluetooth/Zigbee/
@@ -57,6 +65,77 @@ The same as in Python/Rust/Node, enforced in code:
   is never required and does not replace the network address
   (`setNetworkId` rejects `phone:`/`msisdn:`). The old record
   `networkId = "phone:+48..."` migrates to the `phone` field.
+
+## Sender consent gate (`SenderConsent.kt`)
+
+No outgoing transmission from the user without their consent,
+enforced before the transport:
+
+- An explicit command from the local owner (`zadzwon`, `mysl`,
+  `wiadomosc`, `powiedz`, `odbierz`/`odrzuc`/`rozlacz`) is consent
+  for that one transmission (`ExplicitPermit` is single-use); it
+  enables nothing in the background. A thought from an explicit
+  command waiting in the queue for the receiver's acceptance is
+  that one transmission.
+- Automatic/background transmissions need a separate, conscious
+  channel enable and are off by default: `kolejka` (thoughts from
+  an automatic/file source, delivered later), `ponowna` (resend/
+  redial), `telemetria`, `xcap`, `sygnalizacja` (automatic
+  ringing/busy replies to an incoming invite; without it the bell
+  works locally and the owner decides explicitly with
+  `odbierz`/`odrzuc`).
+- CLI: `zgoda` (status), `zgoda wlacz [kanal]`,
+  `zgoda wylacz [kanal]` (no channel = all). Disabling clears the
+  thought queue and nothing resumes silently: consent state is
+  not persisted in the core (a new process = background off), and
+  re-enabling does not restore the queue.
+- Telemetry has a double gate: enabling it alone
+  (`COMMUNICATOR_TELEMETRY=1`/`enabled`) without `zgoda wlacz
+  telemetria` sends nothing. XCAP likewise: server configuration
+  alone without `zgoda wlacz xcap` sends no request. Only the
+  local owner opens the gate; there is no remote consent command.
+
+## Chatbot (`Chatbot.kt`, `ChatbotHttp.kt`)
+
+The chatbot (e.g. DeepSeek) as a clearly marked bot, not a human
+and not a friend: id `chatbot`, label "Chatbot (bot, nie
+człowiek)" (bot, not a human), outside the address book (it
+cannot be added as a friend or called; in `ksiazka` it is a
+separate line outside the book). Off by default; only the local
+owner enables/disables it (`chatbot wlacz|wylacz`), there is no
+remote enable command. Conversation only at the user's
+initiative: `chatbot <tekst>` or `wiadomosc do chatbota <tekst>`;
+the bot never writes or calls first (enabling sends nothing,
+there is no poll or timer) and has no access to the book,
+location or other conversations — only this conversation's
+history goes to the backend, kept only in session memory and
+cleared on `chatbot wylacz`. A question is at most 1000
+characters. `ask()` requires an explicit sender-consent token
+for exactly that content to the recipient `chatbot` (one explicit
+CLI command = one single-use token); without a token or with a
+token for other content it blocks and nothing goes out. The reply
+is marked as the chatbot and its voice is `system_tts`, never the
+user's cloned voice. On enabling, the owner gets a warning: an
+external backend = the content leaves the device to an external
+provider, local Ollama = the content stays on the device/local
+network.
+
+The backend is the `ChatbotBackend` interface (a
+`FakeChatbotBackend` fake for tests, no network). Real HTTP is in
+`ChatbotHttp.kt`, JVM only (`java.net.http` like `XcapHttp.kt`):
+an OpenAI-compatible backend for DeepSeek — `DEEPSEEK_API_KEY`
+from the env, model `deepseek-chat`, a configurable endpoint
+(`DEEPSEEK_API_URL`, model `DEEPSEEK_MODEL`) — and local Ollama
+(`OLLAMA_HOST`, `OLLAMA_MODEL`, no key); choose directly with
+`COMMUNICATOR_CHATBOT_BACKEND=deepseek|ollama`. Without a key the
+external backend is unavailable with a clear reason and
+`chatbot wlacz` refuses; the key never goes into logs, status or
+errors (an HTTP error shows only the status code). NOTE
+`android/`: `ChatbotHttp.kt` must be excluded from the app
+sources the same way as `XcapHttp.kt` (sourceSets in
+`android/app/build.gradle`) with its own backend injected;
+`Chatbot.kt` itself is pure and also runs on Android. Backend
+calls are synchronous; in the app call them off the UI thread.
 
 Honestly: the prototype does not read thoughts and contains no real
 V2K transmitter — thought sources and the V2K channel are interfaces
@@ -91,23 +170,43 @@ Modules in `src/main/kotlin/pl/armani/komunikator/core/`:
   at any time, a disabled channel blocks with no silent
   fallback, no V2K backend → fallback to headphones, the gate
   friend + acceptance + switch.
+- `SenderConsent.kt` — the sender consent gate: an explicit
+  command = one transmission, background channels (queue/resend/
+  telemetry/XCAP/signaling) off by default, `zgoda wlacz|wylacz`
+  in the CLI, disabling clears the thought queue.
 - `Xcap.kt`, `XcapHttp.kt` — XCAP client RFC 4825, transport
   injected (in-memory for tests; HTTP via
   `java.net.http` only on the JVM, a separate file), disabled by
-  default without configuration and without transport, resource-lists
+  default without configuration, without transport and without
+  sender consent (the XCAP channel), resource-lists
   and pres-rules (allow only friend+enabled, a server-side allow for
   a stranger does not bypass the book), ETag/If-Match with a 412 error.
   Synchronous API (no coroutines — zero dependencies),
   in the app call it off the UI thread.
 - `Telemetry.kt` — core telemetry with an attribute allowlist,
-  disabled by default (`COMMUNICATOR_TELEMETRY=1` enables it),
-  no content/names/IPs/IDs, no network exporter.
+  disabled by default; records go out only with telemetry enabled
+  and the `telemetria` consent channel on, no content/names/IPs/
+  IDs, no network exporter.
+- `Chatbot.kt`, `ChatbotHttp.kt` — the chatbot as a marked bot
+  outside the book (off by default, only the owner's `ask()` with
+  a consent token for exactly that content, session-only history
+  cleared on disable, `system_tts` replies); the backend as an
+  interface plus a fake, OpenAI-compatible/DeepSeek HTTP
+  (`DEEPSEEK_API_KEY` from the env, `deepseek-chat`) and Ollama
+  on the JVM only in a separate file, unavailable with a reason
+  without a key.
 - `Commands.kt`, `Main.kt`, `Transport.kt` — CLI command parser
   (Polish characters and without), CLI demo, in-memory transport.
 - Tests `test/CoreTest.kt` — own runner without JUnit:
   ID catalog and formats, book and the ID rule, session/audio after
   acceptance, thought queue, V2K channel/muting, commands,
-  telemetry allowlist, XCAP pres-rules.
+  telemetry allowlist, XCAP pres-rules, the sender consent gate
+  (automatic without consent blocked, explicit passes, disabling
+  clears the queue, telemetry/XCAP silent without consent), the
+  chatbot on a fake backend with no network (off by default,
+  never writes first, reply marked, unavailable without a key,
+  consent blocks, history cleared, overlong text, the key kept
+  out of status/errors).
 
 ## Kotlin translation tables
 
@@ -134,6 +233,8 @@ the combined table in the main [`../README.en.md`](../README.en.md).
 | `VoiceDelivery.kt` | `voice_delivery.py` (the same names) |
 | `Xcap.kt: XcapClient` | `xcap.py: XcapClient` |
 | `Telemetry.kt: Telemetry`, allowlist | `telemetry.py: Telemetry`, allowlist |
+| `SenderConsent.kt: SenderConsent`, background channels, `zgoda wlacz|wylacz` | counterpart to port: the same rule (explicit command = one transmission, background off by default) |
+| `Chatbot.kt: Chatbot/ChatbotBackend`, `ChatbotHttp.kt` (DeepSeek/Ollama, JVM) | counterpart to port (`chatbot.py`): a bot outside the book, off by default, a consent token per content |
 | `Commands.kt: parseCommand/helpText` | `communicator.py: parse_thought_command/command_help_text` |
 | `Transport.kt: InMemoryTransport` | in-memory transport for tests in Python |
 | `test/CoreTest.kt` | `tests/test_*.py` |
@@ -161,6 +262,8 @@ OTLP exporter.
 | `VoiceDelivery.kt` | `voice_delivery.rs` |
 | `Xcap.kt: XcapClient` | `xcap.rs: XcapClient` (in-memory transport; HTTP without crates not ported) |
 | `Telemetry.kt: Telemetry` | `telemetry.rs: Telemetry` |
+| `SenderConsent.kt: SenderConsent` | counterpart to port (`sender_consent.rs`) |
+| `Chatbot.kt`, `ChatbotHttp.kt` | counterpart to port (`chatbot.rs`; HTTP without crates not ported) |
 | `Transport.kt` | `transport.rs` |
 | `Commands.kt` | `commands.rs` |
 | `Main.kt` | `main.rs` |
@@ -186,6 +289,8 @@ not ported without crates; both cores zero dependencies.
 | `VoiceDelivery.kt` | `voice-delivery.js` |
 | `Xcap.kt: XcapClient` | `xcap.js: XcapClient` (Kotlin synchronous, Node async) |
 | `Telemetry.kt` | `telemetry.js` |
+| `SenderConsent.kt` | counterpart to port (`sender-consent.js`) |
+| `Chatbot.kt`, `ChatbotHttp.kt` | counterpart to port (`chatbot.js`) |
 | `Transport.kt` | `transport.js` |
 | `Commands.kt` | `commands.js` |
 | `Main.kt` | `main.js` |
@@ -214,8 +319,10 @@ opentelemetry.js in the GUI (`js/`), the Kotlin core only the allowlist.
   the satellite link and the Mindshare dispatch console as such,
   the IoT catalog and defense beyond ID types, Offline Protocol,
   Przypał (a separate `przypal/` directory in Python; here only the
-  dogFlag/alertDistanceM fields in the book).
-- Root/fakeroot permissions, login tokens, importing
+  dogFlag/alertDistanceM fields in the book). Root permissions are
+  the local owner's (no global administrator); the Kotlin core has
+  no separate root/fakeroot model and no remote consent command.
+- Login tokens, importing
   contacts from messengers, a CLI with flags as in Python;
   the demo CLI uses a sample book in code.
 - The `android/` app: the PTT skeleton shares the core through
@@ -227,15 +334,24 @@ opentelemetry.js in the GUI (`js/`), the Kotlin core only the allowlist.
 
 - Here, in this environment: kotlinc 2.0.21 + OpenJDK 17
   (portable, downloaded to /tmp, because the system had neither Java nor
-  kotlinc), `./run-tests.sh` — core tests pass,
-  `./build.sh` and the CLI demo (`ksiazka`, the scenario
-  `mysl czesc; odbierz; kanal v2k; kanal wycisz; rozlacz`,
-  refusal for the `ewa` contact).
+  kotlinc), `./run-tests.sh` — core tests pass (329 assertions,
+  including the sender consent gate and the chatbot on a fake
+  backend with no network), `./build.sh` and the CLI demo
+  (`ksiazka` with the chatbot line outside the book, the scenario
+  `mysl czesc; odbierz; kanal v2k; kanal wycisz; rozlacz`, refusal
+  for the `ewa` contact, `zgoda; mysl czesc; zgoda wylacz;
+  odbierz; rozlacz`, `chatbot status; chatbot wlacz` without a
+  key = unavailable with a reason, `zadzwon do chatbot` refused,
+  `chatbot wlacz` with `OLLAMA_MODEL` = the local-backend
+  warning).
 - Not tested: building the `android/` APK (no Android SDK
   in this environment), Kotlin in Termux on the G54, real
   network/audio in the core (they are not here), a real
   IMS/XCAP server (only the in-memory transport), the XCAP HTTP transport
-  on a live server.
+  on a live server, real DeepSeek/Ollama (the chatbot was tested
+  on a fake and an injected HTTP transport with no network),
+  excluding `ChatbotHttp.kt` in `android/` (the `android/` files
+  were not touched here).
 
 This is not a complete 1:1 port of all of Python — it is a core
 with the same security rules, ready to be expanded

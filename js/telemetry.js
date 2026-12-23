@@ -41,7 +41,7 @@ const KNOWN_EVENTS = new Set([
   'thought.submit', 'thought.queued', 'thought.delivered',
   'thought.expired', 'thought.cleared',
   'voice.synthesis', 'voice.channel', 'voice.delivery',
-  'message.text', 'gui.action',
+  'message.text', 'chatbot.message', 'gui.action',
 ]);
 
 export function lengthBucket(length) {

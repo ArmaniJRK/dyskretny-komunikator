@@ -16,7 +16,23 @@
 //   usun <id> / oznacz <id> [m] / odznacz <id>
 //   kanal sluchawki|v2k              kanał głosu odbiorcy
 //   kanal wycisz|wlacz               wyłącz/włącz kanał głosu
+//   zgoda                            stan zgody na transmisje w tle
+//   zgoda wlacz [rodzaj]             włącz automatyczne (kolejka/
+//                                    ponowna/telemetria/xcap)
+//   zgoda wylacz [rodzaj]            wyłącz; bez rodzaju wszystko
+//                                    i czyści kolejkę myśli
+//   chatbot wlacz|wylacz|status      oznaczony bot (nie człowiek,
+//                                    nie znajomy), domyślnie off
+//   chatbot <tekst>                  pytanie do bota (tylko z
+//                                    inicjatywy użytkownika)
+//   wiadomosc do chatbota <tekst>    to samo co chatbot <tekst>
 //   koniec                           wyjście
+//
+// Jawne komendy zadzwon/mysl/wiadomosc są zgodą na tę jedną
+// transmisję; zgoda wlacz dotyczy tylko automatycznych/w tle,
+// domyślnie wyłączonych (sender-consent.js). Pytanie do chatbota
+// dostaje token zgody na dokładnie tę treść do odbiorcy
+// "chatbot" (chatbot.js); bot nigdy nie pisze pierwszy.
 //
 // parseCommand zwraca { command, targetId?, text?, argument? };
 // nieznana/pusta komenda to { command: 'unknown', text }.
@@ -79,7 +95,16 @@ export function parseCommand(text) {
   if (['wiadomosc', 'napisz', 'sms'].includes(verb) && rest) {
     // "wiadomosc do bakita cześć" — cel opcjonalny; bez niego
     // wiadomość idzie do aktualnie wybranego znajomego.
+    // "wiadomosc do chatbota <tekst>" to pytanie do oznaczonego
+    // bota, nie do znajomego z książki (chatbot.js).
     if (normalized[1] === 'do' && tokens.length >= 4) {
+      if (['chatbot', 'chatbota'].includes(normalized[2])) {
+        return {
+          command: 'chatbot_ask',
+          targetId: 'chatbot',
+          text: tokens.slice(3).join(' '),
+        };
+      }
       return {
         command: 'text',
         targetId: normalizeTarget(tokens[2]),
@@ -87,6 +112,50 @@ export function parseCommand(text) {
       };
     }
     return { command: 'text', text: rest };
+  }
+
+  if (verb === 'chatbot') {
+    // chatbot | chatbot wlacz|wylacz|status — sterowanie botem
+    // (tylko dokładna komenda); chatbot <tekst> — pytanie do bota
+    // wyłącznie z inicjatywy użytkownika.
+    const action = normalized[1];
+    if (!action || (['status', 'stan'].includes(action)
+        && tokens.length === 2)) {
+      return { command: 'chatbot', argument: 'status', text: null };
+    }
+    if (['wlacz', 'on', 'enable'].includes(action) && tokens.length === 2) {
+      return { command: 'chatbot', argument: 'enable', text: null };
+    }
+    if (['wylacz', 'off', 'disable'].includes(action)
+        && tokens.length === 2) {
+      return { command: 'chatbot', argument: 'disable', text: null };
+    }
+    return { command: 'chatbot_ask', targetId: 'chatbot', text: rest };
+  }
+
+  if (['zgoda', 'consent'].includes(verb)) {
+    // zgoda | zgoda wlacz [kolejka|ponowna|telemetria|xcap]
+    // zgoda wylacz [rodzaj] — bez rodzaju: wszystkie automatyczne,
+    // wyłączenie czyści kolejkę myśli (sender-consent.js).
+    const action = normalized[1];
+    if (!action || ['status', 'stan'].includes(action)) {
+      return { command: 'consent', argument: 'status', text: null };
+    }
+    if (['wlacz', 'on', 'enable'].includes(action)) {
+      return {
+        command: 'consent',
+        argument: 'enable',
+        text: normalized[2] ?? null,
+      };
+    }
+    if (['wylacz', 'off', 'disable'].includes(action)) {
+      return {
+        command: 'consent',
+        argument: 'disable',
+        text: normalized[2] ?? null,
+      };
+    }
+    return { command: 'unknown', text: String(text).trim() };
   }
 
   if (['kanal', 'channel'].includes(verb) && normalized.length >= 2) {
@@ -115,7 +184,7 @@ export function parseCommand(text) {
       text: joinPhoneTokens(tokens.slice(3)),
     };
   }
-  // id telefon <numer> / id adres <adres> — własne ID właściciela
+  // id telefon <numer> / id adres <adres> — własne ID lokalnego właściciela (owner/root u siebie)
   if (verb === 'id' && normalized[1] === 'telefon' && tokens.length >= 3) {
     return {
       command: 'set_own_phone',
@@ -199,6 +268,14 @@ export function helpText() {
     '  usun <id>                     usuń kontakt',
     '  kanal sluchawki|v2k           kanał głosu odbiorcy',
     '  kanal wycisz|wlacz            wyłącz/włącz kanał głosu',
+    '  zgoda                         stan zgody na transmisje w tle',
+    '  zgoda wlacz [rodzaj]          włącz automatyczne: kolejka/',
+    '                                ponowna/telemetria/xcap',
+    '  zgoda wylacz [rodzaj]         wyłącz (bez rodzaju: wszystko,',
+    '                                czyści kolejkę myśli)',
+    '  chatbot wlacz|wylacz|status   bot (nie człowiek), domyślnie off',
+    '  chatbot <tekst>               pytanie do chatbota (bot)',
+    '  wiadomosc do chatbota <tekst> to samo co chatbot <tekst>',
     '  koniec                        wyjście',
   ].join('\n');
 }

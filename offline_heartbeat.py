@@ -7,7 +7,9 @@ wysyłka po prostu się nie udaje i nic nie czeka w kolejce, więc stara
 pozycja nigdy nie zalega za nowszą.
 
 Zasady komunikatora obowiązują w pełni: pozycję udostępnia tylko sam
-użytkownik, za jego zgodą, i tylko znajomemu z książki adresowej;
+właściciel lokalnego systemu, za jego zgodą (bramka zgody nadawcy,
+kategoria location, albo jednorazowy token na dokładnie tę pozycję
+i odbiorcę), i tylko znajomemu z książki adresowej;
 odbiorca przyjmuje heartbeat tylko od znajomego i nie zapisuje go
 (ulotny: po ocenie alertu Przypała pozycja jest zapominana).
 """
@@ -146,16 +148,32 @@ class WifiDirectLink(DirectLink):
 
 
 def send_heartbeat_once(address_book, peer_id: str, position: Position,
-                        link: DirectLink, *, consent: bool,
+                        link: DirectLink, *, consent,
+                        consent_token=None,
                         now: float | None = None) -> EphemeralHeartbeat:
     """Wysyła heartbeat pozycji raz, tylko do znajomego i za zgodą.
 
-    Bez zgody albo do nie-znajomego: odmowa przed wysyłką. Bez żywego
-    łącza: LinkUnavailable po dokładnie jednej próbie, nic w kolejce.
+    consent: True (jawna zgoda na tę jedną wysyłkę, zgodność
+    wsteczna) albo bramka SenderConsentGate — wtedy albo kategoria
+    location jest włączona (zgoda wlacz; domyślnie wyłączona),
+    albo consent_token to jednorazowy token bramki na dokładnie
+    tę pozycję i odbiorcę. Bez zgody
+    albo do nie-znajomego: odmowa przed wysyłką. Bez żywego łącza:
+    LinkUnavailable po dokładnie jednej próbie, nic w kolejce.
     """
-    if not consent:
-        raise PermissionError(
-            "Pozycji nie udostępniono: brak zgody użytkownika.")
+    if consent is not True:
+        from sender_consent import (
+            CATEGORY_LOCATION, SenderConsentGate)
+        if isinstance(consent, SenderConsentGate):
+            if consent_token is not None:
+                consent.require_explicit(
+                    consent_token, "location", peer_id=peer_id,
+                    payload=(position.lat, position.lon))
+            else:
+                consent.require_automatic(CATEGORY_LOCATION)
+        else:
+            raise PermissionError(
+                "Pozycji nie udostępniono: brak zgody użytkownika.")
     address_book.require_friend(peer_id)
     heartbeat = EphemeralHeartbeat(
         sender_id=address_book.self_user.id,

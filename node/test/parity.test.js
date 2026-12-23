@@ -455,7 +455,7 @@ test('telemetria span: czas trwania, błąd, wyłączona no-op', async () => {
   assert.equal(records.length, 3);
 });
 
-test('telemetria globalna: configure/get/set, domyślnie wyłączona', () => {
+test('telemetria procesu: configure/get/set, domyślnie wyłączona', () => {
   const previous = getTelemetry();
   try {
     assert.equal(previous.enabled, false);

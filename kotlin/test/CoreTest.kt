@@ -284,7 +284,14 @@ private fun testTelemetry() {
     off.record("call.initiate", "ringing")
     checkEq("wyłączona nie zapisuje", off.records.size, 0)
     val records = mutableListOf<Map<String, Any?>>()
-    val on = Telemetry(enabled = true, sink = { records.add(it) })
+    // Sama włączona telemetria bez zgody nadawcy nic nie wysyła.
+    val consent = SenderConsent()
+    val gated = Telemetry(enabled = true, sink = { records.add(it) }, consent = consent)
+    gated.record("call.initiate", "ringing")
+    checkEq("telemetria bez zgody nic nie wysyła", records.size, 0)
+    check("telemetria bez zgody nieaktywna", !gated.active)
+    consent.enable(BackgroundChannel.TELEMETRY)
+    val on = Telemetry(enabled = true, sink = { records.add(it) }, consent = consent)
     on.record(
         "thought.delivered",
         "ok",
@@ -304,6 +311,9 @@ private fun testTelemetry() {
     check("IP odrzucone", !attrs.containsKey("ip"))
     on.record("nieznane.zdarzenie", "ok")
     checkEq("nieznane zdarzenie ignorowane", records.size, 1)
+    consent.disable(BackgroundChannel.TELEMETRY)
+    on.record("call.end", "ended")
+    checkEq("telemetria po wyłączeniu zgody milczy", records.size, 1)
     checkEq("lengthBucket", lengthBucket(5), "1-10")
     check("env wyłączona domyślnie", !telemetryEnabledFromEnv(emptyMap()))
     check("env włączona", telemetryEnabledFromEnv(mapOf("COMMUNICATOR_TELEMETRY" to "1")))
@@ -317,13 +327,24 @@ private fun testXcap() {
     check("xcap wyłączony bez konfiguracji", !disabled.enabled)
     checkThrows("wyłączony rzuca") { disabled.getResourceLists() }
     checkEq("zero wywołań transportu", transport.calls.size, 0)
-    // Round-trip listy kontaktów i pres-rules.
-    val client = XcapClient(
+    // Sama konfiguracja bez zgody nadawcy: nic nie wychodzi.
+    val consent = SenderConsent()
+    val gated = XcapClient(
         serverUrl = "https://xcap.example.com/xcap-root",
         user = "xcap:armani@example.com",
         transport = transport,
+        consent = consent,
     )
-    check("xcap włączony", client.enabled)
+    check("xcap skonfigurowany bez zgody", gated.configured && !gated.enabled)
+    checkThrows("xcap GET bez zgody") { gated.getResourceLists() }
+    checkThrows("xcap PUT bez zgody") {
+        gated.putResourceLists(listOf(XcapContact("sip:bakita@example.com", "Bakita")))
+    }
+    checkEq("xcap bez zgody zero wywołań transportu", transport.calls.size, 0)
+    // Round-trip listy kontaktów i pres-rules po świadomym włączeniu.
+    consent.enable(BackgroundChannel.XCAP)
+    val client = gated
+    check("xcap włączony po zgodzie", client.enabled)
     client.putResourceLists(listOf(XcapContact("sip:bakita@example.com", "Bakita")))
     val contacts = client.getResourceLists()
     checkEq("kontakty round-trip", contacts.map { it.uri }, listOf("sip:bakita@example.com"))
@@ -339,6 +360,350 @@ private fun testXcap() {
     // XML escapowanie.
     val xml = buildResourceListsXml(listOf(XcapContact("sip:a@example.com", "A & B <C>")))
     checkEq("xml round-trip displayName", parseResourceListsXml(xml)[0].displayName, "A & B <C>")
+    // Wyłączenie zgody blokuje kolejne żądania od razu.
+    val callsBefore = transport.calls.size
+    consent.disable(BackgroundChannel.XCAP)
+    checkThrows("xcap po wyłączeniu zgody") { client.getResourceLists() }
+    checkEq("xcap po wyłączeniu zero nowych wywołań", transport.calls.size, callsBefore)
+}
+
+private fun testSenderConsent() {
+    val book = demoBook()
+    // Domyślnie całe tło wyłączone; jawna komenda przechodzi.
+    val consent = SenderConsent()
+    for (channel in BackgroundChannel.entries) {
+        check("tło domyślnie wyłączone: ${channel.wireName}", !consent.isEnabled(channel))
+        check(
+            "automatyczna bez zgody zablokowana: ${channel.wireName}",
+            !consent.allows(TransmissionOrigin.AUTOMATIC, channel),
+        )
+    }
+    check(
+        "jawna komenda przechodzi bez tła",
+        consent.allows(TransmissionOrigin.EXPLICIT_COMMAND),
+    )
+    checkThrows("require automatycznej bez zgody") {
+        consent.require(
+            TransmissionOrigin.AUTOMATIC, BackgroundChannel.RETRY, "ponowna wysyłka",
+        )
+    }
+    // Jedna jawna komenda = jedna transmisja, permit jednorazowy.
+    val permit = consent.issueExplicitPermit("wiadomosc")
+    consent.requirePermit(permit)
+    checkThrows("permit drugi raz odrzucony") { consent.requirePermit(permit) }
+    check("permit nie włącza tła", consent.enabled().isEmpty())
+    // Włączenie jednego kanału nie włącza pozostałych.
+    consent.enable(BackgroundChannel.RETRY)
+    check("kanał ponowna włączony", consent.isEnabled(BackgroundChannel.RETRY))
+    check("kanał kolejka nadal wyłączony", !consent.isEnabled(BackgroundChannel.QUEUED_THOUGHT))
+    check("status zgody po polsku", consent.statusText().contains("wyłączona"))
+
+    // Sesja: jawna wiadomość przechodzi, ponowna w tle nie.
+    val transport = InMemoryTransport()
+    val session = Session(
+        book = book, peerId = "bakita", transport = transport,
+        synthesizer = FakeSynthesizer(),
+        voiceProfile = SenderVoiceProfile("armani", "Armani"),
+        telemetry = Telemetry(enabled = false),
+    )
+    checkEq("jawna wiadomość przechodzi", session.sendTextMessage("hej"), "sent")
+    val controlBefore = transport.control.size
+    checkThrows("ponowna wysyłka bez zgody") { session.resendTextMessage("hej") }
+    checkThrows("ponowne dzwonienie bez zgody") { session.retryCall() }
+    checkEq("zablokowane tło nic nie wysłało", transport.control.size, controlBefore)
+    session.enableBackgroundConsent(BackgroundChannel.RETRY)
+    checkEq("ponowna wysyłka po zgodzie", session.resendTextMessage("hej"), "sent")
+
+    // Myśl automatyczna bez zgody: brak dzwonienia i brak kolejki.
+    val autoTransport = InMemoryTransport()
+    val auto = Session(
+        book = book, peerId = "bakita", transport = autoTransport,
+        synthesizer = FakeSynthesizer(),
+        voiceProfile = SenderVoiceProfile("armani", "Armani"),
+        telemetry = Telemetry(enabled = false),
+    )
+    checkThrows("myśl automatyczna bez zgody") { auto.submitAutomaticThought("sama") }
+    checkEq("myśl automatyczna bez zgody: kolejka pusta", auto.thoughts.pending, 0)
+    checkEq("myśl automatyczna bez zgody: nic nie wyszło", autoTransport.control.size, 0)
+    checkEq("myśl automatyczna bez zgody: brak dzwonienia", auto.state, CallState.IDLE)
+    // Bramka przed poll: źródło nie jest odpytywane bez zgody.
+    var polls = 0
+    val source = object : ThoughtSource {
+        override val name: String = "test"
+        override fun poll(): String {
+            polls += 1
+            return "z pliku"
+        }
+    }
+    checkThrows("poll źródła bez zgody") { auto.pollThoughtSource(source) }
+    checkEq("źródło nieodpytane bez zgody", polls, 0)
+    // Po świadomym włączeniu kolejki myśl automatyczna działa.
+    auto.enableBackgroundConsent(BackgroundChannel.QUEUED_THOUGHT)
+    val queuedAuto = auto.pollThoughtSource(source)
+    checkEq("myśl automatyczna po zgodzie w kolejce", queuedAuto?.status, "queued")
+    checkEq("źródło odpytane po zgodzie", polls, 1)
+    // Wyłączenie zgody czyści kolejkę; ponowne włączenie nie wznawia.
+    val cleared = auto.disableBackgroundConsent()
+    checkEq("wyłączenie czyści kolejkę", cleared.size, 1)
+    checkEq("kolejka po wyłączeniu pusta", auto.thoughts.pending, 0)
+    auto.enableBackgroundConsent(BackgroundChannel.QUEUED_THOUGHT)
+    val inviteId = autoTransport.control.last()["callId"] as String
+    check("akceptacja po ponownym włączeniu", auto.onAccept(inviteId))
+    checkEq("brak cichego wznowienia kolejki", autoTransport.audioFrames.size, 0)
+
+    // Jawna myśl w kolejce też jest czyszczona przy wyłączeniu zgody.
+    val explicitTransport = InMemoryTransport()
+    val explicit = Session(
+        book = book, peerId = "bakita", transport = explicitTransport,
+        synthesizer = FakeSynthesizer(),
+        voiceProfile = SenderVoiceProfile("armani", "Armani"),
+        telemetry = Telemetry(enabled = false),
+    )
+    checkEq("jawna myśl w kolejce", explicit.sendThought("czesc").status, "queued")
+    checkEq(
+        "wyłączenie czyści też jawną kolejkę",
+        explicit.disableBackgroundConsent().size, 1,
+    )
+    checkEq("jawna kolejka pusta po wyłączeniu", explicit.thoughts.pending, 0)
+
+    // Bramka kolejki w chwili dostarczenia (bez sesji).
+    val queue = ThoughtQueue()
+    val delivered = mutableListOf<String>()
+    queue.submit(
+        "auto", "bakita", canConnect = true, audioAllowed = false, now = 0.0,
+        origin = TransmissionOrigin.AUTOMATIC,
+    ) { delivered.add(it) }
+    val flushed = queue.flush(
+        audioAllowed = true, now = 1.0, canDeliver = { false },
+    ) { delivered.add(it) }
+    checkEq("automatyczna myśl bez zgody wyczyszczona", flushed[0].status, "cleared")
+    checkEq("automatyczna myśl bez zgody niedostarczona", delivered.size, 0)
+
+    // Telemetria sesji: włączona, ale bez zgody nic nie wychodzi.
+    val records = mutableListOf<Map<String, Any?>>()
+    val telemetrySession = Session(
+        book = book, peerId = "bakita", transport = InMemoryTransport(),
+        telemetry = Telemetry(enabled = true, sink = { records.add(it) }),
+    )
+    telemetrySession.initiateCall()
+    checkEq("telemetria sesji bez zgody milczy", records.size, 0)
+    telemetrySession.enableBackgroundConsent(BackgroundChannel.TELEMETRY)
+    telemetrySession.sendTextMessage("hej")
+    check("telemetria sesji po zgodzie zapisuje", records.isNotEmpty())
+    val recordsBefore = records.size
+    telemetrySession.disableBackgroundConsent(BackgroundChannel.TELEMETRY)
+    telemetrySession.sendTextMessage("hej znowu")
+    checkEq("telemetria sesji po wyłączeniu milczy", records.size, recordsBefore)
+
+    // Automatyczna odpowiedź sygnalizacyjna tylko po zgodzie;
+    // jawne odbierz przechodzi zawsze.
+    val incomingTransport = InMemoryTransport()
+    val incoming = Session(
+        book = book, peerId = "bakita", transport = incomingTransport,
+        telemetry = Telemetry(enabled = false),
+    )
+    checkEq("przychodzące dzwoni lokalnie", incoming.onInvite("call-in-1"), "ring")
+    checkEq("ringing bez zgody nie wychodzi", incomingTransport.control.size, 0)
+    incoming.enableBackgroundConsent(BackgroundChannel.SIGNALING)
+    checkEq("duplikat zaproszenia", incoming.onInvite("call-in-1"), "duplicate")
+    checkEq("ringing po zgodzie wychodzi", incomingTransport.control.size, 1)
+    incoming.acceptCall()
+    check("ramka audio po jawnym odbierz", incoming.sendAudioFrame(ByteArray(640)))
+
+    // Komendy CLI zgody.
+    checkEq("zgoda status", parseCommand("zgoda").command, "consent_status")
+    val enableAll = parseCommand("zgoda wlacz")
+    checkEq("zgoda wlacz", enableAll.command, "consent_enable")
+    checkEq("zgoda wlacz wszystko", enableAll.argument, "all")
+    checkEq(
+        "zgoda wylacz telemetria",
+        parseCommand("zgoda wylacz telemetria").argument, "telemetria",
+    )
+    checkEq(
+        "zgoda wlacz kolejka",
+        parseCommand("zgoda włącz kolejka").argument, "kolejka",
+    )
+    check(
+        "zgoda nieznany kanał",
+        parseCommand("zgoda wlacz radio").argument?.startsWith("invalid:") == true,
+    )
+    check("help zawiera zgoda", helpText().contains("zgoda wlacz"))
+}
+
+private fun testChatbot() {
+    val book = demoBook()
+    // Bot poza książką: nie znajomy, nie łączy się jak znajomy.
+    check("chatbot nie w książce", book.get(CHATBOT_ID) == null)
+    check("chatbot canConnect false w książce", !book.canConnect(CHATBOT_ID))
+    checkThrows("chatbot nie requireFriend") { book.requireFriend(CHATBOT_ID) }
+
+    val fake = FakeChatbotBackend(providerKind = ChatbotProviderKind.EXTERNAL)
+    val chatbot = Chatbot(backend = fake)
+    checkEq("chatbot id", chatbot.id, "chatbot")
+    check("chatbot etykieta bot nie człowiek", chatbot.label.contains("bot, nie człowiek"))
+    check("chatbot isBot", chatbot.isBot)
+    check("chatbot nie znajomy", !chatbot.isFriend && !chatbot.canConnect)
+    // Domyślnie wyłączony i nie pisze pierwszy.
+    check("chatbot domyślnie wyłączony", !chatbot.enabled)
+    checkEq("bot nie pisze pierwszy (0 wywołań)", fake.calls, 0)
+    checkThrows("ask przy wyłączonym") {
+        chatbot.ask("hej", chatbot.consentFor("hej"))
+    }
+    checkEq("wyłączony nic nie wysłał", fake.calls, 0)
+    // Włączenie przez właściciela: ostrzeżenie o zewnętrznym dostawcy,
+    // samo włączenie niczego nie wysyła.
+    val warning = chatbot.enable()
+    check("ostrzeżenie zewnętrzny dostawca", warning.contains("zewnętrzny dostawca"))
+    check("chatbot włączony", chatbot.enabled)
+    checkEq("włączenie nie wysyła (bot nie pisze pierwszy)", fake.calls, 0)
+    // Zgoda nadawcy: bez tokenu blokada, token na inną treść blokada.
+    checkThrows("ask bez tokenu zgody") { chatbot.ask("hej") }
+    checkThrows("ask token na inną treść") {
+        chatbot.ask("inna treść", chatbot.consentFor("hej"))
+    }
+    checkEq("blokada zgody nic nie wysłała", fake.calls, 0)
+    // Poprawny token na dokładnie tę treść: odpowiedź oznaczona jako bot.
+    val token = chatbot.consentFor("jak się masz?")
+    val reply = chatbot.ask("jak się masz?", token)
+    checkEq("odpowiedź senderId chatbot", reply.senderId, "chatbot")
+    check("odpowiedź oznaczona bot", reply.isBot && reply.senderLabel.contains("bot"))
+    check("odpowiedź display z etykietą", reply.displayText().startsWith("[Chatbot (bot, nie człowiek)]"))
+    checkEq("głos odpowiedzi system_tts", reply.voiceMode, "system_tts")
+    check("odpowiedź nie klon głosu", reply.voiceMode != "cloned_voice")
+    checkEq("historia po pytaniu", chatbot.history.size, 2)
+    // Token jednorazowy: ponowne użycie blokuje.
+    checkThrows("token zgody drugi raz") { chatbot.ask("jak się masz?", token) }
+    checkEq("ponowny token nic nie wysłał", fake.calls, 1)
+    // Historia tylko tej rozmowy idzie do backendu.
+    chatbot.ask("drugie pytanie", chatbot.consentFor("drugie pytanie"))
+    checkEq("backend dostał historię sesji", fake.lastMessages.size, 3)
+    checkEq("historia rośnie w sesji", chatbot.history.size, 4)
+    // Izolacja: drugi chatbot nie widzi historii pierwszego.
+    val fake2 = FakeChatbotBackend()
+    val other = Chatbot(backend = fake2)
+    other.enable()
+    other.ask("osobne", other.consentFor("osobne"))
+    checkEq("izolacja historii rozmów", fake2.lastMessages.size, 1)
+    // Limit 1000 znaków i puste pytanie.
+    checkThrows("pytanie za długie") {
+        chatbot.ask("x".repeat(1001), chatbot.consentFor("krótkie"))
+    }
+    checkThrows("pytanie puste") { chatbot.consentFor("   ") }
+    val longOk = "x".repeat(1000)
+    chatbot.ask(longOk, chatbot.consentFor(longOk))
+    check("pytanie 1000 znaków przechodzi", fake.calls >= 3)
+    // Wyłączenie czyści historię; ponowne włączenie jej nie odtwarza.
+    chatbot.disable()
+    check("chatbot wyłączony po disable", !chatbot.enabled)
+    checkEq("historia wyczyszczona przy disable", chatbot.history.size, 0)
+    chatbot.enable()
+    checkEq("historia pusta po ponownym włączeniu", chatbot.history.size, 0)
+    check("status zawiera etykietę bota", chatbot.statusText().contains("bot, nie człowiek"))
+
+    // Bez klucza: niedostępny z jasnym powodem, włączenie odrzucone.
+    val noKey = OpenAiCompatibleChatbotBackend(apiKey = null)
+    check("deepseek bez klucza niedostępny", !noKey.available)
+    check(
+        "powód braku klucza jasny",
+        noKey.unavailableReason?.contains("DEEPSEEK_API_KEY") == true,
+    )
+    val unavailable = Chatbot(backend = noKey)
+    checkThrows("włączenie bez klucza odrzucone") { unavailable.enable() }
+    check("bez klucza zostaje wyłączony", !unavailable.enabled)
+    check(
+        "status bez klucza pokazuje powód",
+        unavailable.statusText().contains("DEEPSEEK_API_KEY"),
+    )
+    check(
+        "backend z env bez klucza niedostępny",
+        !chatbotBackendFromEnv(emptyMap()).available,
+    )
+    // Z kluczem (atrapa transportu, bez sieci): klucz tylko w nagłówku,
+    // nigdy w statusie/toString/ciele; endpoint i model konfigurowalne.
+    var seenUrl = ""
+    var seenHeaders: Map<String, String> = emptyMap()
+    var seenBody = ""
+    val deepSeek = OpenAiCompatibleChatbotBackend(
+        endpoint = "https://example.invalid/chat/completions",
+        model = "deepseek-chat",
+        apiKey = "sekret-testowy-klucz",
+        transport = { url, headers, body ->
+            seenUrl = url
+            seenHeaders = headers
+            seenBody = body
+            200 to "{\"choices\":[{\"message\":{\"role\":\"assistant\"," +
+                "\"content\":\"Cześć! Jestem botem.\\nDruga linia.\"}}]}"
+        },
+    )
+    check("deepseek z kluczem dostępny", deepSeek.available)
+    val deepSeekBot = Chatbot(backend = deepSeek)
+    deepSeekBot.enable()
+    val deepSeekReply = deepSeekBot.ask("hej", deepSeekBot.consentFor("hej"))
+    checkEq("deepseek odpowiedź sparsowana", deepSeekReply.text, "Cześć! Jestem botem.\nDruga linia.")
+    checkEq("endpoint konfigurowalny", seenUrl, "https://example.invalid/chat/completions")
+    check("model deepseek-chat w żądaniu", seenBody.contains("\"model\":\"deepseek-chat\""))
+    checkEq(
+        "klucz tylko w nagłówku Authorization",
+        seenHeaders["Authorization"], "Bearer sekret-testowy-klucz",
+    )
+    check("klucza nie ma w ciele żądania", !seenBody.contains("sekret-testowy-klucz"))
+    check("klucza nie ma w statusie", !deepSeekBot.statusText().contains("sekret-testowy-klucz"))
+    check("klucza nie ma w toString", !deepSeek.toString().contains("sekret-testowy-klucz"))
+    // Błąd HTTP: tylko kod statusu, bez ciała i bez klucza.
+    val failing = OpenAiCompatibleChatbotBackend(
+        apiKey = "sekret-testowy-klucz",
+        transport = { _, _, _ -> 401 to "sekret-testowy-klucz w ciele błędu" },
+    )
+    val failingBot = Chatbot(backend = failing)
+    failingBot.enable()
+    var errorText = ""
+    try {
+        failingBot.ask("hej", failingBot.consentFor("hej"))
+    } catch (error: IllegalStateException) {
+        errorText = error.message ?: ""
+    }
+    check("błąd HTTP pokazuje kod", errorText.contains("401"))
+    check("błąd HTTP bez klucza i ciała", !errorText.contains("sekret-testowy-klucz"))
+    checkEq("historia po błędzie backendu pusta", failingBot.history.size, 0)
+
+    // Ollama lokalnie: bez klucza, ostrzeżenie o lokalnym działaniu.
+    val ollama = OllamaChatbotBackend(
+        transport = { _, _, _ ->
+            200 to "{\"message\":{\"role\":\"assistant\",\"content\":\"Lokalna odpowiedź.\"}}"
+        },
+    )
+    check("ollama lokalna", ollama.providerKind == ChatbotProviderKind.LOCAL)
+    val ollamaBot = Chatbot(backend = ollama)
+    check("ostrzeżenie ollama lokalnie", ollamaBot.enable().contains("lokalnie"))
+    checkEq(
+        "ollama odpowiedź",
+        ollamaBot.ask("hej", ollamaBot.consentFor("hej")).text,
+        "Lokalna odpowiedź.",
+    )
+    check(
+        "env ollama wybiera lokalny backend",
+        chatbotBackendFromEnv(mapOf("OLLAMA_MODEL" to "llama3.2"))
+            .providerKind == ChatbotProviderKind.LOCAL,
+    )
+
+    // Komendy CLI chatbota.
+    checkEq("chatbot status", parseCommand("chatbot status").command, "chatbot_status")
+    checkEq("chatbot sam", parseCommand("chatbot").command, "chatbot_status")
+    checkEq("chatbot wlacz", parseCommand("chatbot wlacz").command, "chatbot_enable")
+    checkEq("chatbot włącz", parseCommand("chatbot włącz").command, "chatbot_enable")
+    checkEq("chatbot wylacz", parseCommand("chatbot wylacz").command, "chatbot_disable")
+    val askCmd = parseCommand("chatbot jaka jest pogoda?")
+    checkEq("chatbot pytanie", askCmd.command, "chatbot_ask")
+    checkEq("chatbot pytanie tekst", askCmd.text, "jaka jest pogoda?")
+    val msgCmd = parseCommand("wiadomosc do chatbota cześć bocie")
+    checkEq("wiadomosc do chatbota", msgCmd.command, "chatbot_ask")
+    checkEq("wiadomosc do chatbota cel", msgCmd.targetId, "chatbot")
+    checkEq("wiadomosc do chatbota tekst", msgCmd.text, "cześć bocie")
+    checkEq(
+        "wiadomosc do chatbot",
+        parseCommand("wiadomosc do chatbot hej").command, "chatbot_ask",
+    )
+    check("help zawiera chatbot", helpText().contains("chatbot wlacz"))
 }
 
 fun main() {
@@ -349,6 +714,8 @@ fun main() {
     testCommands()
     testTelemetry()
     testXcap()
+    testSenderConsent()
+    testChatbot()
     println("Kotlin core tests: $passed passed, $failed failed")
     if (failed > 0) kotlin.system.exitProcess(1)
 }

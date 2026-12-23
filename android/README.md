@@ -14,7 +14,7 @@ Rdzeń komunikatora jest współdzielony z katalogiem `kotlin/`
 (czysty Kotlin, te same reguły friend+enabled, reguła ID, sesja,
 myśli, kanał V2K/słuchawki, XCAP, telemetria): `app/build.gradle`
 dokłada źródła rdzenia przez `sourceSets`, wyłączając tylko
-`Main.kt` (CLI demo JVM) i `XcapHttp.kt` (`java.net.http` nie
+`Main.kt` (CLI demo JVM) i `XcapHttp.kt` i `ChatbotHttp.kt` (`java.net.http` nie
 istnieje na Androidzie — aplikacja wstrzykuje własny transport
 XCAP). `MainActivity` korzysta już z `AddressBook` i `Session`
 rdzenia; transport UDP/AES-GCM szkieletu jest jeszcze osobno

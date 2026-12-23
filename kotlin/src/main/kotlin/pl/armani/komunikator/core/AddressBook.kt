@@ -12,6 +12,9 @@
 //
 // Obcy nie ingeruje w cudzą książkę: protokół nie ma zdalnych komend
 // administracyjnych, a wpis w cudzej książce nie daje żadnej władzy.
+// Właściciel/root jest zawsze lokalny: każdy użytkownik u siebie
+// jest „Armanim" swojego systemu, nie ma globalnego administratora
+// i nikt z zewnątrz nie ma ROOT_PERMISSION w cudzym systemie.
 //
 // Czysty Kotlin/JVM bez zależności: zamiast toJSON/fromJSON z Node
 // są toMap/fromMap na Map<String, Any?> (te same klucze i reguły

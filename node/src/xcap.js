@@ -5,7 +5,13 @@
 //   - domyślnie WYŁĄCZONY: bez świadomej konfiguracji (URL serwera
 //     XCAP + użytkownik) klient nic nie robi i nie woła transportu;
 //   - nic nie leci samo: jedyne operacje sieciowe to jawne wywołania
-//     get*/put* przez właściciela, nie ma auto-synchronizacji;
+//     get*/put* przez lokalnego właściciela własnego konta
+//     (owner/root u siebie; brak globalnego administratora i nikt
+//     z zewnątrz nie ma ROOT_PERMISSION w cudzym systemie),
+//     nie ma auto-synchronizacji;
+//   - z podaną bramką zgody nadawcy (opcja consent, sender-consent.js)
+//     operacje są transmisją w tle: bez świadomego włączenia zgody
+//     na XCAP (zgoda wlacz xcap) klient nic nie wysyła;
 //   - pres-rules mapują się na friend+enabled: allow tylko dla
 //     aktywnego znajomego z książki, każdy inny (kontakt, wyłączony,
 //     zablokowany, obcy spoza książki) dostaje odmowę — reguła allow
@@ -383,12 +389,14 @@ function headerValue(headers, name) {
 
 /**
  * Klient XCAP. Konfiguracja świadoma i jawna:
- *   new XcapClient({ serverUrl, user, transport?, headers? })
+ *   new XcapClient({ serverUrl, user, transport?, headers?, consent? })
  * serverUrl = XCAP Root URI, user = xcap:uzytkownik@domena albo
  * samo uzytkownik@domena. Bez obu pól klient jest wyłączony
  * (enabled=false) i każda operacja zgłasza błąd bez wołania
  * transportu. Bez wstrzykniętego transportu używany jest HTTP
- * przez fetch, ale dopiero przy jawnym get/put.
+ * przez fetch, ale dopiero przy jawnym get/put. Opcjonalna
+ * bramka zgody nadawcy (consent): bez włączonej zgody na XCAP
+ * każda operacja zgłasza błąd i nic nie jest wysyłane.
  */
 export class XcapClient {
   constructor({
@@ -400,11 +408,13 @@ export class XcapClient {
     xui = null,
     transport = null,
     headers = {},
+    consent = null,
   } = {}) {
     const root = serverUrl ?? baseUrl ?? xcapRoot;
     const rawUser = user ?? userId ?? xui;
     this.transport = transport;
     this.headers = { ...headers };
+    this.consent = consent;
     this.serverUrl = null;
     this.user = null; // uzytkownik@domena (XUI bez prefiksu)
     this.userId = null; // xcap:uzytkownik@domena
@@ -426,15 +436,28 @@ export class XcapClient {
   }
 
   /** Czy klient ma kompletną konfigurację (URL serwera + użytkownik). */
-  get enabled() {
+  get configured() {
     return Boolean(this.serverUrl && this.user);
   }
 
+  /** Czy operacje mogą iść: konfiguracja + zgoda nadawcy na XCAP. */
+  get enabled() {
+    return this.configured
+      && (!this.consent || this.consent.isEnabled('xcap'));
+  }
+
   #requireEnabled() {
-    if (!this.enabled) {
+    if (!this.configured) {
       throw new Error(
         'XCAP wyłączony: podaj świadomie URL serwera i użytkownika '
         + '(new XcapClient({ serverUrl, user })). Nic nie zostało wysłane.',
+      );
+    }
+    if (this.consent && !this.consent.isEnabled('xcap')) {
+      throw new Error(
+        'Brak zgody nadawcy na XCAP: transmisja w tle domyślnie '
+        + 'wyłączona, włącz świadomie komendą zgoda wlacz xcap. '
+        + 'Nic nie zostało wysłane.',
       );
     }
   }

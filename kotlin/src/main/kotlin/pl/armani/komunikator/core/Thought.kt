@@ -116,6 +116,8 @@ data class ThoughtDelivery(
     val peerId: String,
     val mode: String? = null,
     val reason: String? = null,
+    // Jawna komenda mysl albo źródło automatyczne (bramka zgody).
+    val origin: TransmissionOrigin = TransmissionOrigin.EXPLICIT_COMMAND,
 )
 
 /**
@@ -133,6 +135,7 @@ class ThoughtQueue(
         val text: String,
         val peerId: String,
         val deadline: Double,
+        val origin: TransmissionOrigin,
     )
 
     private val queue: MutableList<QueuedThought> = mutableListOf()
@@ -150,6 +153,7 @@ class ThoughtQueue(
         canConnect: Boolean,
         audioAllowed: Boolean,
         now: Double = 0.0,
+        origin: TransmissionOrigin = TransmissionOrigin.EXPLICIT_COMMAND,
         deliver: (String) -> Unit,
     ): String {
         val cleaned = validateThoughtText(text)
@@ -170,20 +174,42 @@ class ThoughtQueue(
                     "akceptację połączenia albo rozłącz.",
             )
         }
-        queue.add(QueuedThought(cleaned, peerId, now + timeoutSeconds))
+        queue.add(QueuedThought(cleaned, peerId, now + timeoutSeconds, origin))
         return "queued"
     }
 
-    /** Po akceptacji wypowiada kolejkę po kolei; przed nią nic. */
+    /**
+     * Po akceptacji wypowiada kolejkę po kolei; przed nią nic.
+     * [canDeliver] to bramka zgody nadawcy sprawdzana w chwili
+     * dostarczenia: myśl automatyczna bez włączonego kanału
+     * kolejki jest czyszczona (status cleared), nie wysyłana
+     * i nie zostaje na później. Myśl z jawnej komendy przechodzi
+     * jako ta jedna zgoda właściciela.
+     */
     fun flush(
         audioAllowed: Boolean,
         now: Double = 0.0,
+        canDeliver: (TransmissionOrigin) -> Boolean = { true },
         deliver: (String) -> Unit,
     ): List<ThoughtDelivery> {
         val deliveries = expire(now).toMutableList()
         if (!audioAllowed) return deliveries
         while (queue.isNotEmpty()) {
             val thought = queue.removeAt(0)
+            if (!canDeliver(thought.origin)) {
+                deliveries.add(
+                    ThoughtDelivery(
+                        status = "cleared",
+                        text = thought.text,
+                        peerId = thought.peerId,
+                        mode = null,
+                        reason = "brak zgody nadawcy na kolejkę myśli " +
+                            "w tle (zgoda wlacz kolejka)",
+                        origin = thought.origin,
+                    ),
+                )
+                continue
+            }
             deliver(thought.text)
             deliveries.add(
                 ThoughtDelivery(
@@ -192,6 +218,7 @@ class ThoughtQueue(
                     peerId = thought.peerId,
                     mode = null,
                     reason = null,
+                    origin = thought.origin,
                 ),
             )
         }
@@ -206,6 +233,7 @@ class ThoughtQueue(
                 peerId = thought.peerId,
                 mode = null,
                 reason = reason,
+                origin = thought.origin,
             )
         }
         queue.clear()
@@ -225,6 +253,7 @@ class ThoughtQueue(
                         peerId = thought.peerId,
                         mode = null,
                         reason = "timeout oczekiwania na akceptację",
+                        origin = thought.origin,
                     ),
                 )
                 iterator.remove()

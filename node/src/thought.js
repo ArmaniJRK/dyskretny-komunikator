@@ -7,7 +7,10 @@
 // w tym kodzie. Po akceptacji tekst wypowiada syntezator głosem
 // nadawcy (interfejs z voice.js; prawdziwe Fish/Piper nie są
 // przeportowane), a dostarczenie idzie kanałem odbiorcy
-// (voice-delivery.js) po jego stronie połączenia.
+// (voice-delivery.js) po jego stronie połączenia. Wysyłka
+// z kolejki przechodzi bramkę zgody nadawcy (sender-consent.js):
+// jawna komenda mysl niesie jednorazowy token, źródło w tle
+// wymaga osobnego włączenia zgody na kolejkę.
 
 import { closeSync, openSync, readSync, statSync } from 'node:fs';
 
@@ -141,7 +144,10 @@ export class ThoughtQueue {
     return this.queue.length;
   }
 
-  submit({ text, peerId, canConnect, audioAllowed, now = 0, deliver }) {
+  submit({
+    text, peerId, canConnect, audioAllowed, now = 0, deliver,
+    consentToken = null,
+  }) {
     const cleaned = validateThoughtText(text);
     if (!canConnect) {
       throw new Error(
@@ -166,6 +172,10 @@ export class ThoughtQueue {
       text: cleaned,
       peerId,
       deadline: now + this.timeoutSeconds,
+      // Token zgody jawnej komendy mysl (sender-consent.js),
+      // zużywany przy dostarczeniu; null = źródło w tle, wtedy
+      // flush wymaga włączonej zgody na kolejkę (canDeliver).
+      consentToken,
     });
     return {
       status: 'queued',
@@ -176,12 +186,27 @@ export class ThoughtQueue {
     };
   }
 
-  /** Po akceptacji wypowiada kolejkę po kolei; przed nią nic. */
-  flush({ audioAllowed, now = 0, deliver }) {
+  /**
+   * Po akceptacji wypowiada kolejkę po kolei; przed nią nic.
+   * canDeliver(thought) to bramka zgody nadawcy przed wysyłką:
+   * myśl bez zgody jest odrzucana (status blocked) i usuwana
+   * z kolejki, bez cichego wznowienia po późniejszym włączeniu.
+   */
+  flush({ audioAllowed, now = 0, deliver, canDeliver = null }) {
     const deliveries = this.#expire(now);
     if (!audioAllowed) return deliveries;
     while (this.queue.length > 0) {
       const thought = this.queue.shift();
+      if (canDeliver && !canDeliver(thought)) {
+        deliveries.push({
+          status: 'blocked',
+          text: thought.text,
+          peerId: thought.peerId,
+          mode: null,
+          reason: 'brak zgody nadawcy na wysyłkę z kolejki',
+        });
+        continue;
+      }
       const mode = deliver(thought.text);
       deliveries.push({
         status: 'sent',

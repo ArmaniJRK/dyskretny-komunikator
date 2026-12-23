@@ -12,6 +12,50 @@ call.
 
 ## 2026-12-23
 
+- **Chatbot as a separate bot contact** (`chatbot.py`,
+  `communicator.py`, `gui.py`, Rust/Node/Kotlin cores): an option
+  to talk to a chatbot, e.g. DeepSeek, another OpenAI-compatible
+  endpoint, or a local Ollama, when someone is bored. The bot is
+  clearly labelled (`relation="bot"`, "Chatbot (bot, nie
+  człowiek)" — bot, not a human), is neither a human nor a friend,
+  is off by default, is enabled only by the local owner
+  (`chatbot wlacz`, GUI button), and talks only on the user's
+  command (`wiadomosc/mysl do chatbota <text>`, `chatbot <text>`);
+  it never calls or writes first and has no access to the address
+  book, location or other conversations. Replies are labelled as
+  chatbot, system voice, never the user's cloned voice; history
+  lives only in the session and is cleared on disable/disconnect/
+  `zgoda wylacz`. Sender consent gate on exactly that message,
+  telemetry without content or key. API key only from an
+  environment variable (`DEEPSEEK_API_KEY` etc.), model/endpoint
+  configurable (`--chatbot-provider`, `--chatbot-model`); without
+  a key the chatbot is unavailable with a clear reason. Plain
+  warning: content to DeepSeek/API goes to the external provider,
+  local Ollama stays on the device. Tests use a fake backend, no
+  network; the real DeepSeek API is untested without a user key.
+
+- **Sender consent gate and the local owner** (`sender_consent.py`,
+  `communicator.py`, `gui.py`, the Rust/Node/Kotlin cores): the rule
+  symmetric to the receiver rule — no transmission leaves the user
+  without their consent. An explicit command (`zadzwon`, `mysl`,
+  `powiedz`, `wiadomosc`, `odbierz`, `rozlacz`, PTT) is consent for
+  that one transmission, bound to its kind, recipient and content;
+  everything automatic/background (retransmission, queued thoughts
+  from a background source, resends, presence/heartbeat, telemetry,
+  XCAP, Przypał location, Mindshare, hosted ASR) requires separate
+  conscious enabling and is off by default. Commands
+  `zgoda wlacz|wylacz|status` (also in the GUI),
+  `--zgoda-automatyczna` at startup; `zgoda wylacz` clears the
+  thought and frame queues, turns PTT off and invalidates tokens,
+  and re-enabling resends nothing silently. The same gate in Rust,
+  Node and Kotlin, with tests. The permission model is clarified at
+  the same time: the owner/root is always local — every user is the
+  "Armani" of their own system with the true `ROOT_PERMISSION` only
+  there, there is no global administrator and no remote consent, a
+  foreign entry carrying `ROOT_PERMISSION` gives no power, and
+  `FAKEROOT_PERMISSION` is a historical name mapped to the local
+  owner's root.
+
 - **Kotlin as the fourth core language and the
   Kotlin2py/Kotlin2rust/Kotlin2node translations and back**
   (`kotlin/`, `android/`, READMEs): pure Kotlin/JVM, zero

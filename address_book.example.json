@@ -62,6 +62,13 @@
       "dog_flag": true,
       "alert_distance_m": 250,
       "alert_sound": "barking_dogs"
+    },
+    {
+      "id": "chatbot",
+      "display_name": "Chatbot (bot)",
+      "relation": "bot",
+      "enabled": false,
+      "source": "chatbot"
     }
   ]
 }

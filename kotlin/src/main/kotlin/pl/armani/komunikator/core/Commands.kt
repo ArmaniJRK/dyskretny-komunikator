@@ -20,6 +20,20 @@ import java.text.Normalizer
 //   usun <id> / oznacz <id> [m] / odznacz <id>
 //   kanal sluchawki|v2k              kanał głosu odbiorcy
 //   kanal wycisz|wlacz               wyłącz/włącz kanał głosu
+//   zgoda                            stan zgody nadawcy na tło
+//   zgoda wlacz [kanal]              świadome włączenie tła
+//   zgoda wylacz [kanal]             wyłączenie tła, czyści kolejkę
+//     kanal: kolejka|ponowna|telemetria|xcap|sygnalizacja;
+//     bez kanału wszystkie. Jawna komenda zadzwon/mysl/wiadomosc
+//     to zgoda na tę jedną transmisję i nie włącza tła.
+//   chatbot status                   stan chatbota (bot, nie człowiek)
+//   chatbot wlacz / chatbot wylacz   włączenie/wyłączenie przez
+//     właściciela (domyślnie wyłączony; wyłączenie czyści historię)
+//   chatbot <tekst>                  pytanie do chatbota (tylko
+//     z inicjatywy użytkownika; bot nigdy nie pisze pierwszy)
+//   wiadomosc do chatbota <tekst>    to samo co chatbot <tekst>;
+//     chatbot nie jest znajomym z książki i nie da się do niego
+//     zadzwonić. Jawna komenda = token zgody na dokładnie tę treść.
 //   pomoc                            lista komend
 //   koniec                           wyjście
 //
@@ -88,6 +102,53 @@ fun parseCommand(text: String?): ParsedCommand {
     if (verb in setOf("koniec", "zamknij", "q")) {
         return ParsedCommand(command = "quit")
     }
+    if (verb in setOf("zgoda", "consent")) {
+        // zgoda | zgoda status | zgoda wlacz [kanal|wszystko]
+        // zgoda wylacz [kanal|wszystko]
+        val action = normalized.getOrNull(1)
+        if (action == null || action == "status") {
+            return ParsedCommand(command = "consent_status")
+        }
+        if (action in setOf("wlacz", "on", "enable", "wylacz", "off", "disable")) {
+            val channelWord = normalized.getOrNull(2)
+            val argument = when {
+                channelWord == null || channelWord in setOf("wszystko", "all") ->
+                    "all"
+                BackgroundChannel.fromWire(channelWord) != null -> channelWord
+                else -> "invalid:$channelWord"
+            }
+            return ParsedCommand(
+                command = if (action in setOf("wlacz", "on", "enable")) {
+                    "consent_enable"
+                } else {
+                    "consent_disable"
+                },
+                argument = argument,
+            )
+        }
+        return ParsedCommand(command = "unknown", text = original)
+    }
+    if (verb == "chatbot") {
+        // chatbot | chatbot status | chatbot wlacz|wylacz
+        // chatbot <tekst> — pytanie; pojedyncze słowo sterujące
+        // (wlacz/wylacz/status) to komenda, dłuższy tekst to pytanie.
+        val action = normalized.getOrNull(1)
+        if (action == null || (action == "status" && tokens.size == 2)) {
+            return ParsedCommand(command = "chatbot_status")
+        }
+        if (tokens.size == 2 &&
+            action in setOf("wlacz", "on", "enable", "wylacz", "off", "disable")
+        ) {
+            return ParsedCommand(
+                command = if (action in setOf("wlacz", "on", "enable")) {
+                    "chatbot_enable"
+                } else {
+                    "chatbot_disable"
+                },
+            )
+        }
+        return ParsedCommand(command = "chatbot_ask", text = rest)
+    }
     if (verb == "powiedz" && rest.isNotEmpty()) {
         return ParsedCommand(command = "say", text = rest)
     }
@@ -96,6 +157,18 @@ fun parseCommand(text: String?): ParsedCommand {
     }
 
     if (verb in setOf("wiadomosc", "napisz", "sms") && rest.isNotEmpty()) {
+        // "wiadomosc do chatbota <tekst>" — chatbot to bot poza
+        // książką, nie znajomy; pytanie idzie do Chatbot.ask().
+        if (normalized.getOrNull(1) == "do" &&
+            normalized.getOrNull(2) in setOf("chatbot", "chatbota") &&
+            tokens.size >= 4
+        ) {
+            return ParsedCommand(
+                command = "chatbot_ask",
+                targetId = CHATBOT_ID,
+                text = tokens.drop(3).joinToString(" "),
+            )
+        }
         // "wiadomosc do bakita cześć" — cel opcjonalny; bez niego
         // wiadomość idzie do aktualnie wybranego znajomego.
         if (normalized.getOrNull(1) == "do" && tokens.size >= 4) {
@@ -223,6 +296,15 @@ fun helpText(): String = listOf(
     "  usun <id>                     usuń kontakt",
     "  kanal sluchawki|v2k           kanał głosu odbiorcy",
     "  kanal wycisz|wlacz            wyłącz/włącz kanał głosu",
+    "  zgoda                         stan zgody nadawcy na tło",
+    "  zgoda wlacz [kanal]           włącz tło (kolejka/ponowna/",
+    "                                telemetria/xcap/sygnalizacja)",
+    "  zgoda wylacz [kanal]          wyłącz tło, czyści kolejkę myśli",
+    "  chatbot status                stan chatbota (bot, nie człowiek)",
+    "  chatbot wlacz|wylacz          włącz/wyłącz chatbota (domyślnie",
+    "                                wyłączony; wyłączenie czyści historię)",
+    "  chatbot <tekst>               pytanie do chatbota",
+    "  wiadomosc do chatbota <tekst> pytanie do chatbota (nie znajomy)",
     "  pomoc                         lista komend",
     "  koniec                        wyjście",
 ).joinToString("\n")

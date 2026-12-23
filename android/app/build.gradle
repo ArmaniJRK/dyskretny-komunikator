@@ -17,13 +17,14 @@ android {
             // Czysty rdzeń Kotlin (katalog kotlin/ w roocie repo)
             // jest współdzielony z wersją JVM: te same reguły
             // friend+enabled, ID, sesja, myśli, kanał V2K/słuchawki.
-            // Wyłączone: Main.kt (CLI demo JVM) i XcapHttp.kt
+            // Wyłączone: Main.kt (CLI demo JVM) i XcapHttp.kt i ChatbotHttp.kt
             // (java.net.http nie istnieje na Androidzie; aplikacja
             // wstrzykuje własny XcapTransport).
             java {
                 srcDirs += '../../kotlin/src/main/kotlin'
                 exclude '**/core/Main.kt'
                 exclude '**/core/XcapHttp.kt'
+                exclude '**/core/ChatbotHttp.kt'
             }
         }
     }

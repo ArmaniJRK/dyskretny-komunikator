@@ -388,13 +388,17 @@ Zasady:
 - adres sieciowy musi być **unikalny** w całej książce adresowej,
 - **każdy użytkownik swobodnie dodaje adresy w swoim systemie**, we
   własnej książce adresowej,
-- **Armani ma prawdziwe uprawnienia `ROOT_PERMISSION`**
-  (+ `WRITE_EXTERNAL_STORAGE`). Każdy inny użytkownik jest rootem tylko
-  we własnym systemie, dlatego jego uprawnienie nazywa się
-  `FAKEROOT_PERMISSION` (+ `WRITE_EXTERNAL_STORAGE`): ma je właściciel
-  książki u siebie, a wpis innego użytkownika w cudzej książce nie niesie
-  roota ani fakeroota i nie daje mu władzy nad cudzym systemem.
-  Nie ma przekazywania administracji,
+- **właściciel/root jest zawsze lokalny**: każdy użytkownik, który ma
+  ten komunikator, jest u siebie tym „Armanim” i ma prawdziwe
+  `ROOT_PERMISSION` (+ `WRITE_EXTERNAL_STORAGE`) tylko we własnym
+  systemie. Nie ma globalnego Armaniego ani administratora nad innymi
+  użytkownikami; nikt z zewnątrz nie ma `ROOT_PERMISSION` w cudzym
+  systemie, a wpis innego użytkownika w cudzej książce nie daje mu
+  żadnej władzy. Nie ma przekazywania administracji. `FAKEROOT_PERMISSION`
+  to historyczna nazwa z dawnego modelu, przy wczytaniu starej książki
+  mapowana na root właściciela lokalnego. Przykłady z imieniem Armani
+  w tej dokumentacji pokazują przykładowego lokalnego użytkownika —
+  u każdego użytkownika to on sam jest właścicielem,
 - **obcy użytkownik nie może ingerować w ustawienia książki ani systemu
   innego użytkownika**: protokół przyjmuje wyłącznie komunikaty
   połączenia i wiadomości, żadnych zdalnych komend ustawień,
@@ -411,6 +415,91 @@ python communicator.py --add-user zofia --relation friend \
     --address 192.168.1.30 --network-id 02:00:00:00:00:07
 
 ```
+
+## Bramka zgody nadawcy
+
+Zasada jest symetryczna: **nikt nieznajomy nie może mówić do
+użytkownika i żadna transmisja nie wychodzi od użytkownika bez jego
+zgody**. Każdy użytkownik zarządza tylko własną książką, zgodami
+i transmisjami u siebie; nie ma zdalnej komendy zgody.
+
+- Jawna komenda użytkownika (`zadzwon`, `mysl`, `powiedz`,
+  `wiadomosc`, `odbierz`, `rozlacz`, PTT) jest zgodą na tę jedną
+  transmisję — bramka wiąże ją z rodzajem, odbiorcą i treścią,
+  więc inna treść, inny odbiorca albo ponowne użycie są blokowane.
+  Myśl z jawnej komendy `mysl` może czekać w kolejce na akceptację
+  odbiorcy; to nadal ta jedna nakazana transmisja.
+- Wszystko automatyczne albo w tle — retransmisja zaproszenia,
+  kolejka myśli ze źródła w tle, ponowna wysyłka, prezencja
+  i heartbeat, telemetria, XCAP, lokalizacja Przypała, Mindshare,
+  hostowane ASR — wymaga osobnego, świadomego włączenia i domyślnie
+  jest wyłączone. Świadoma konfiguracja (np. `--telemetry`,
+  `--redis-url`, własny serwer XCAP) włącza tylko swoją kategorię
+  i tylko na endpoint/serwer użytkownika.
+- Komendy: `zgoda wlacz`, `zgoda wylacz`, `zgoda status`
+  (aliasy `transmisja wlacz|wylacz`, `consent on|off`) w terminalu,
+  komendach głosowych i polu Komenda w GUI; w GUI jest też przycisk
+  „Zgoda na transmisje w tle”. Startowe włączenie tła:
+  `--zgoda-automatyczna`.
+- `zgoda wylacz` działa natychmiast: czyści kolejkę myśli i ramek
+  audio, gasi PTT, unieważnia tokeny i zatrzymuje automatyczne
+  wysyłki. Ponowne `zgoda wlacz` niczego nie odsyła ani nie
+  odtwarza po cichu — wznawia tylko przyszłe transmisje.
+- Ta sama bramka jest w rdzeniach Rust (`zgoda wlacz|wylacz|status`),
+  Node i Kotlin (`zgoda wlacz|wylacz [kanał]`), z testami w każdym
+  języku. Uczciwy wyjątek protokołu Pythona: minimalne odpowiedzi bez
+  treści (`ringing`/`busy`/`text_ack`, kick antyspam) działają
+  w sesji uruchomionej przez właściciela do chwili `zgoda wylacz`;
+  nie niosą treści ani lokalizacji, ale potwierdzają znajomemu
+  obecność/odbiór.
+
+## Chatbot (bot, nie człowiek; domyślnie wyłączony)
+
+Jak się komuś nudzi, może porozmawiać z chatbotem, np. DeepSeek,
+innym endpointem zgodnym z OpenAI albo lokalnym Ollama. Chatbot to
+osobny kontakt-bot w książce adresowej (`relation="bot"`, id
+`chatbot`), wyraźnie oznaczony jako **bot, nie człowiek i nie
+znajomy**: nie daje prawa połączenia user-to-user, nie ma dostępu
+do książki, lokalizacji ani innych rozmów i nigdy nie dzwoni ani
+nie pisze pierwszy.
+
+- Domyślnie wyłączony. Włącza go tylko właściciel lokalny komendą
+  `chatbot wlacz` (też przycisk w GUI albo `zadzwon do chatbota`);
+  wyłączenie `chatbot wylacz`, stan `chatbot status`. Rozmowa tylko
+  z inicjatywy użytkownika: `wiadomosc do chatbota <tekst>`,
+  `mysl do chatbota <tekst>` albo `chatbot <tekst>`.
+- Odpowiedź jest zawsze oznaczona „Chatbot (bot, nie człowiek)”
+  i wypowiadana głosem systemowym, nigdy sklonowanym głosem
+  użytkownika. Historia rozmowy z botem żyje tylko w sesji
+  (limit 20 wiadomości) i jest czyszczona przy `chatbot wylacz`,
+  `rozlacz` i `zgoda wylacz`; limit jednej wiadomości 1000 znaków.
+- Wysyłka do bota to transmisja wychodząca: obowiązuje bramka zgody
+  nadawcy, jawna komenda do bota jest zgodą na dokładnie tę jedną
+  wiadomość. Telemetria widzi co najwyżej zdarzenie
+  `chatbot.message` i przedział długości, bez treści i bez klucza.
+- **Prywatność:** treść wysłana do DeepSeek albo innego API idzie
+  do zewnętrznego dostawcy i podlega jego zasadom. Lokalny Ollama
+  zostaje na urządzeniu. Przy włączeniu komunikator pokazuje to
+  ostrzeżenie wprost.
+- Konfiguracja, klucz tylko ze zmiennej środowiskowej, nigdy
+  w repo ani paczkach:
+  - DeepSeek: `DEEPSEEK_API_KEY`, model domyślnie `deepseek-chat`
+    (`DEEPSEEK_MODEL`), endpoint `https://api.deepseek.com`
+    (`DEEPSEEK_BASE_URL`).
+  - Inny endpoint zgodny z OpenAI: `OPENAI_API_KEY`,
+    `OPENAI_MODEL`, `OPENAI_BASE_URL`.
+  - Ollama lokalnie (offline):
+    `COMMUNICATOR_CHATBOT_PROVIDER=ollama`, `OLLAMA_HOST`
+    (domyślnie `http://127.0.0.1:11434`), `OLLAMA_MODEL`
+    (domyślnie `llama3.2:3b`).
+  - Wybór: `--chatbot-provider deepseek|openai|ollama`,
+    `--chatbot-model <model>` albo
+    `COMMUNICATOR_CHATBOT_PROVIDER` / `COMMUNICATOR_CHATBOT_MODEL`.
+  Bez klucza/endpointu chatbot jest niedostępny z jasnym powodem,
+  a komunikator działa jak dotychczas. Bez nowych zależności
+  (HTTP przez urllib). Rdzenie Rust/Node/Kotlin mają interfejs
+  chatbota z tą samą regułą oznaczenia i zgody; szczegóły
+  w ich README.
 
 ## Reguła swobodnego zarządzania połączeniem
 

@@ -10,11 +10,35 @@
 //! numer telefonu to tylko opcjonalne ID alternatywne.
 //! Prototyp nie czyta myśli i nie zawiera nadajnika V2K
 //! — to interfejsy pod przyszłe backendy (patrz README.md).
+//!
+//! Bramka zgody nadawcy (`sender_consent`): żadna transmisja
+//! wychodząca bez zgody użytkownika. Jawna komenda
+//! (`zadzwon`, `mysl`, `wiadomosc`) to zgoda na tę jedną
+//! transmisję; automatyczne / w tle (kolejka myśli po czasie,
+//! ponowna wysyłka, telemetria, XCAP) wymagają osobnego
+//! świadomego włączenia (`zgoda wlacz`), domyślnie są
+//! wyłączone, a `zgoda wylacz` czyści kolejkę myśli bez
+//! cichego wznowienia.
+//!
+//! Chatbot (`chatbot`): wyraźnie oznaczony bot (nie człowiek
+//! i nie znajomy, id `chatbot` zarezerwowane w książce),
+//! domyślnie wyłączony, odpowiada tylko na jawne pytanie
+//! użytkownika z tokenem zgody, nigdy nie pisze pierwszy;
+//! w Ruście jest interfejs i fake backend do testów,
+//! prawdziwe API DeepSeek/OpenAI/Ollama jest w Pythonie.
+//!
+//! Właściciel/root jest zawsze lokalny: każdy użytkownik
+//! u siebie jest „Armanim” swojego systemu. Nie ma
+//! globalnego administratora i nikt z zewnątrz nie ma
+//! ROOT_PERMISSION w cudzym systemie; przykłady z imieniem
+//! Armani to tylko przykładowy lokalny użytkownik.
 
 pub mod address_book;
 pub mod call;
+pub mod chatbot;
 pub mod commands;
 pub mod network_id;
+pub mod sender_consent;
 pub mod session;
 pub mod telemetry;
 pub mod thought;

@@ -1,15 +1,32 @@
-//! CLI demo portu Rust: przykładowa książka (Armani/Bakita),
-//! komendy z stdin. Bez sieci i audio sprzętowego — transport
-//! w pamięci pokazuje, co poszłoby do znajomego.
+//! CLI demo portu Rust: przykładowa książka (Armani/Bakita;
+//! Armani to tylko przykładowy lokalny właściciel — każdy
+//! użytkownik u siebie jest „Armanim” swojego systemu, nie
+//! ma globalnego administratora ani zewnętrznego
+//! ROOT_PERMISSION), komendy z stdin. Bez sieci i audio
+//! sprzętowego — transport w pamięci pokazuje, co poszłoby
+//! do znajomego. Transmisje automatyczne są domyślnie
+//! wyłączone (bramka zgody nadawcy): `zgoda wlacz/wylacz/
+//! status`; jawne komendy działają zawsze.
 //!
 //! Podstawowe ID to adres sieciowy (MAC) — przykładowa książka
 //! działa bez numerów telefonu; telefon to opcjonalne ID
 //! alternatywne (`dodaj telefon`, `id telefon`), a `zadzwon`
 //! przyjmuje id, adres sieciowy i numer telefonu.
+//!
+//! Chatbot (`chatbot wlacz|wylacz|status`, `chatbot <tekst>`,
+//! `wiadomosc do chatbota <tekst>`) to wyraźnie oznaczony
+//! bot, nie człowiek ani znajomy, domyślnie wyłączony;
+//! odpowiada tylko na jawne pytanie użytkownika (komenda
+//! tworzy token zgody na dokładnie tę treść), nigdy nie
+//! pisze pierwszy. W Ruście jest interfejs i fake backend
+//! (`COMMUNICATOR_CHATBOT_BACKEND=fake`); prawdziwe API
+//! DeepSeek/OpenAI/Ollama jest w Pythonie, więc bez fake
+//! status pokazuje powód niedostępności (bez klucza).
 
 use std::io::{BufRead, Write};
 
 use dyskretny_komunikator::address_book::{AddressBook, Relation, User};
+use dyskretny_komunikator::chatbot::{Chatbot, ChatbotConsentToken};
 use dyskretny_komunikator::commands::{help_text, parse_command, Command};
 use dyskretny_komunikator::session::Session;
 use dyskretny_komunikator::transport::InMemoryTransport;
@@ -46,9 +63,15 @@ fn main() {
         router,
     )
     .expect("bakita jest znajomym w przykładowej książce");
+    // Chatbot: bot, nie znajomy; domyślnie wyłączony, backend
+    // z env (fake albo niedostępny z powodem, bez klucza).
+    let mut chatbot = Chatbot::from_env();
 
     println!("Dyskretny komunikator (port Rust, rdzeń bez sieci).");
     println!("Rozmówca (znajomy): bakita. Stan: disabled.");
+    println!(
+        "Transmisje automatyczne: wyłączone (zgoda wlacz/wylacz/status)."
+    );
     println!("{}", help_text());
 
     let stdin = std::io::stdin();
@@ -220,6 +243,80 @@ fn main() {
                     Ok(user) => println!(
                         "Twój telefon (ID alternatywne): {}",
                         user.phone.as_deref().unwrap_or("-")
+                    ),
+                    Err(error) => println!("{error}"),
+                }
+            }
+            Command::SenderConsent { argument } => {
+                match argument.as_str() {
+                    "wlacz" | "on" | "enable" => {
+                        session.enable_automatic_transmissions();
+                        println!(
+                            "Zgoda na transmisje automatyczne: \
+                             WŁĄCZONA. Samo włączenie nic nie wysyła."
+                        );
+                    }
+                    "wylacz" | "off" | "disable" => {
+                        let cleared =
+                            session.disable_automatic_transmissions();
+                        println!(
+                            "Zgoda na transmisje automatyczne: \
+                             WYŁĄCZONA. Wyczyszczono kolejkę myśli: \
+                             {}. Bez cichego wznowienia.",
+                            cleared.len()
+                        );
+                    }
+                    "status" => println!(
+                        "Zgoda na transmisje automatyczne: {}. \
+                         Myśli w kolejce: {}. Jawne komendy \
+                         (zadzwon/mysl/wiadomosc) działają zawsze.",
+                        if session.automatic_transmissions_enabled() {
+                            "WŁĄCZONA"
+                        } else {
+                            "WYŁĄCZONA (domyślnie)"
+                        },
+                        session.thoughts.pending()
+                    ),
+                    _ => println!(
+                        "Użycie: zgoda wlacz | zgoda wylacz | \
+                         zgoda status"
+                    ),
+                }
+            }
+            Command::ChatbotControl { argument } => {
+                match argument.as_str() {
+                    "wlacz" | "on" | "enable" => {
+                        chatbot.enable();
+                        println!(
+                            "Chatbot (bot, nie człowiek) włączony. \
+                             Samo włączenie nic nie wysyła; bot \
+                             nie pisze pierwszy."
+                        );
+                        println!("{}", chatbot.status());
+                    }
+                    "wylacz" | "off" | "disable" => {
+                        chatbot.disable();
+                        println!(
+                            "Chatbot (bot, nie człowiek) wyłączony, \
+                             historia sesji wyczyszczona."
+                        );
+                    }
+                    _ => println!("{}", chatbot.status()),
+                }
+            }
+            Command::ChatbotAsk { text } => {
+                // Jawna komenda użytkownika to token zgody na
+                // dokładnie tę treść do odbiorcy "chatbot";
+                // bramka zgody nadawcy sesji sprawdza resztę.
+                let token = ChatbotConsentToken::grant(&text);
+                match chatbot.ask(
+                    session.sender_consent(),
+                    &text,
+                    Some(token),
+                ) {
+                    Ok(reply) => println!(
+                        "{} [głos: {}]: {}",
+                        reply.from_label, reply.voice, reply.text
                     ),
                     Err(error) => println!("{error}"),
                 }

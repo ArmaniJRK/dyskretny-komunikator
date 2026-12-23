@@ -9,7 +9,8 @@
 //   invite / ringing / accept / reject / busy / end  { callId }
 //   message { callId, text, voice }  tekst mówiony po akceptacji
 //   text    { text }                wiadomość tekstowa bez połączenia
-// Żadnych zdalnych komend ustawień: obcy nie ingeruje w cudzą książkę.
+// Żadnych zdalnych komend ustawień: obcy nie ingeruje w cudzą książkę
+// i nie ma ROOT_PERMISSION w cudzym systemie (owner/root tylko lokalnie).
 
 /** Transport w pamięci: zapisuje wysłane pakiety (testy, demo CLI). */
 export class InMemoryTransport {

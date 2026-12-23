@@ -1,6 +1,13 @@
 //! Książka adresowa: połączenie tylko ze znajomym (friend+enabled).
 //! Odpowiednik reguł z communicator.py.
 //!
+//! Właściciel książki jest zawsze lokalny: każdy użytkownik
+//! u siebie jest „Armanim” swojego systemu i zarządza tylko
+//! własną książką. Nie ma globalnego administratora i nikt
+//! z zewnątrz nie ma ROOT_PERMISSION w cudzym systemie;
+//! przykłady z imieniem Armani to przykładowy lokalny
+//! użytkownik.
+//!
 //! Reguła ID (Armani, 2026-12-23): podstawowe ID użytkownika to
 //! adres sieciowy (`network_id`: MAC/IP/pager-capcode itd.), jak
 //! pager bez numeru telefonu — wpis działa bez telefonu. Numer
@@ -192,7 +199,10 @@ impl fmt::Display for BookError {
                 write!(f, "Brak użytkownika '{id}' w książce adresowej.")
             }
             BookError::ReservedId(id) => {
-                write!(f, "Id '{id}' jest zarezerwowane (all/noone).")
+                write!(
+                    f,
+                    "Id '{id}' jest zarezerwowane (all/noone/chatbot)."
+                )
             }
             BookError::Duplicate(id) => {
                 write!(f, "Użytkownik '{id}' już jest w książce.")
@@ -286,7 +296,12 @@ impl AddressBook {
     }
 
     pub fn add_user(&mut self, mut user: User) -> Result<&User, BookError> {
-        if user.id == "all" || user.id == "noone" {
+        // "chatbot" to bot (patrz chatbot.rs), nie człowiek
+        // ani znajomy — nie wolno dodać go do książki.
+        if user.id == "all"
+            || user.id == "noone"
+            || user.id == crate::chatbot::CHATBOT_ID
+        {
             return Err(BookError::ReservedId(user.id.clone()));
         }
         if user.id == self.self_user.id
@@ -357,7 +372,12 @@ impl AddressBook {
     ) -> Result<&User, BookError> {
         let selector = selector.trim();
         let lowered = selector.to_lowercase();
-        if lowered == "all" || lowered == "noone" {
+        if lowered == "all"
+            || lowered == "noone"
+            || lowered == crate::chatbot::CHATBOT_ID
+        {
+            // Chatbot to bot, nie znajomy: nie da się do niego
+            // zadzwonić ani wysłać wiadomości jak do człowieka.
             return Err(BookError::NotFriend(lowered));
         }
         let found = self

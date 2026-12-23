@@ -13,6 +13,10 @@ Zasady komunikatora obowiązują bez zmian:
 - połączenie tylko do friend+enabled z własnej książki adresowej,
 - audio dopiero po odebraniu połączenia przez odbiorcę; myśl
   zgłoszona przed akceptacją czeka w kolejce z limitem i timeoutem,
+- zgoda nadawcy (sender_consent.py): jawna komenda mysl to zgoda
+  na tę jedną myśl (token związany z treścią i odbiorcą); myśli
+  ze źródła odpytywanego w tle wymagają zgoda wlacz, a zgoda
+  wylacz czyści kolejkę i unieważnia tokeny,
 - synteza odbywa się lokalnie u nadawcy jego własnym, sklonowanym
   głosem (voice_clone.py, tylko własna próbka za zgodą); próbka
   głosu nigdy nie jest wysyłana do odbiorcy, odbiorca słyszy głos
@@ -21,6 +25,7 @@ Zasady komunikatora obowiązują bez zmian:
 
 from __future__ import annotations
 
+import inspect
 import threading
 import time
 from collections import deque
@@ -176,6 +181,11 @@ class QueuedThought:
     source: str
     queued_at: float
     deadline: float
+    # Token zgody nadawcy na dokładnie tę myśl (sender_consent.py):
+    # jawna komenda mysl daje zgodę na tę jedną transmisję, także
+    # gdy czeka na akceptację odbiorcy. zgoda wylacz unieważnia
+    # token i czyści kolejkę, więc myśl nie pójdzie po czasie.
+    consent_token: object | None = None
 
 
 @dataclass(frozen=True)
@@ -187,9 +197,11 @@ class ThoughtDelivery:
     peer_id: str
     mode: str | None = None      # cloned_voice / piper_cloned_voice / system_tts / text
     reason: str | None = None
+    consent_token: object | None = None
 
 
-# deliver(text) wypowiada myśl w zaakceptowanym połączeniu i zwraca
+# deliver(text) albo deliver(text, consent_token) wypowiada myśl
+# w zaakceptowanym połączeniu i zwraca
 # tryb: "cloned_voice" (sklonowany głos nadawcy), "piper_cloned_voice"
 # (lokalny Piper offline, model sklonowanego głosu nadawcy),
 # "system_tts"
@@ -218,7 +230,8 @@ class ThoughtVoicePipeline:
 
     def submit(self, text: str, *, peer_id: str, can_connect: bool,
                audio_allowed: bool, deliver: DeliverThought,
-               source: str = "typed") -> ThoughtDelivery:
+               source: str = "typed",
+               consent_token=None) -> ThoughtDelivery:
         cleaned = validate_thought_text(text, self.max_chars)
         if not can_connect:
             raise PermissionError(
@@ -228,8 +241,9 @@ class ThoughtVoicePipeline:
         with self._lock:
             self._expire_locked()
             if audio_allowed:
-                mode = deliver(cleaned)
-                return ThoughtDelivery("sent", cleaned, peer_id, mode)
+                mode = self._deliver(deliver, cleaned, consent_token)
+                return ThoughtDelivery("sent", cleaned, peer_id, mode,
+                                       consent_token=consent_token)
             if len(self._queue) >= self.max_queue:
                 raise RuntimeError(
                     f"Kolejka myśli pełna (limit {self.max_queue}); "
@@ -238,10 +252,12 @@ class ThoughtVoicePipeline:
             self._queue.append(QueuedThought(
                 text=cleaned, peer_id=peer_id, source=source,
                 queued_at=now,
-                deadline=now + self.queue_timeout_seconds))
+                deadline=now + self.queue_timeout_seconds,
+                consent_token=consent_token))
             return ThoughtDelivery(
                 "queued", cleaned, peer_id,
-                reason="czeka na akceptację połączenia")
+                reason="czeka na akceptację połączenia",
+                consent_token=consent_token)
 
     def flush(self, *, audio_allowed: bool,
               deliver: DeliverThought) -> list[ThoughtDelivery]:
@@ -253,17 +269,20 @@ class ThoughtVoicePipeline:
                 return deliveries
             while self._queue:
                 thought = self._queue.popleft()
-                mode = deliver(thought.text)
+                mode = self._deliver(deliver, thought.text,
+                                     thought.consent_token)
                 deliveries.append(ThoughtDelivery(
-                    "sent", thought.text, thought.peer_id, mode))
+                    "sent", thought.text, thought.peer_id, mode,
+                    consent_token=thought.consent_token))
         return deliveries
 
     def clear(self, reason: str) -> list[ThoughtDelivery]:
         """Czyści kolejkę, np. po odrzuceniu albo rozłączeniu."""
         with self._lock:
-            cleared = [ThoughtDelivery("cleared", thought.text,
-                                       thought.peer_id, reason=reason)
-                       for thought in self._queue]
+            cleared = [ThoughtDelivery(
+                "cleared", thought.text, thought.peer_id,
+                reason=reason, consent_token=thought.consent_token)
+                for thought in self._queue]
             self._queue.clear()
             return cleared
 
@@ -273,6 +292,20 @@ class ThoughtVoicePipeline:
             self._expire_locked()
             return len(self._queue)
 
+    @staticmethod
+    def _deliver(deliver, text: str, consent_token) -> str:
+        """deliver z tokenem zgody, jeśli funkcja go przyjmuje."""
+        try:
+            params = inspect.signature(deliver).parameters
+            accepts_token = len(params) >= 2 or any(
+                p.kind is inspect.Parameter.VAR_POSITIONAL
+                for p in params.values())
+        except (TypeError, ValueError):
+            accepts_token = False
+        if accepts_token:
+            return deliver(text, consent_token)
+        return deliver(text)
+
     def _expire_locked(self) -> list[ThoughtDelivery]:
         now = self.clock()
         expired = []
@@ -280,5 +313,6 @@ class ThoughtVoicePipeline:
             thought = self._queue.popleft()
             expired.append(ThoughtDelivery(
                 "expired", thought.text, thought.peer_id,
-                reason="timeout oczekiwania na akceptację"))
+                reason="timeout oczekiwania na akceptację",
+                consent_token=thought.consent_token))
         return expired

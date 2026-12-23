@@ -405,13 +405,17 @@ Rules:
   book,
 - **every user freely adds addresses in their own system**, in
   their own address book,
-- **Armani holds the true `ROOT_PERMISSION`** (+
-  `WRITE_EXTERNAL_STORAGE`). Every other user is root only in their
-  own system, which is why their permission is called
-  `FAKEROOT_PERMISSION` (+ `WRITE_EXTERNAL_STORAGE`): the book owner
-  holds it at home, and an entry of another user in someone else's
-  book carries neither root nor fakeroot and gives them no power
-  over someone else's system. There is no admin transfer,
+- **the owner/root is always local**: every user who has this
+  communicator is the "Armani" of their own system and holds the true
+  `ROOT_PERMISSION` (+ `WRITE_EXTERNAL_STORAGE`) only there. There is
+  no global Armani and no administrator over other users; nobody from
+  outside holds `ROOT_PERMISSION` in someone else's system, and an
+  entry of another user in someone else's book gives them no power.
+  There is no admin transfer. `FAKEROOT_PERMISSION` is a historical
+  name from the old model, mapped on loading an old book to the local
+  owner's root. Examples using the name Armani in this documentation
+  show an example local user — for every user, they themselves are
+  the owner,
 - **a foreign user cannot interfere with the settings of another
   user's book or system**: the protocol accepts only connection and
   message communications, no remote settings commands,
@@ -428,6 +432,94 @@ python communicator.py --add-user zofia --relation friend \
     --address 192.168.1.30 --network-id 02:00:00:00:00:07
 
 ```
+
+## Sender consent gate
+
+The rule is symmetric: **no stranger may speak to the user, and no
+transmission leaves the user without their consent**. Every user
+manages only their own book, consents and transmissions at home;
+there is no remote consent command.
+
+- An explicit user command (`zadzwon`, `mysl`, `powiedz`,
+  `wiadomosc`, `odbierz`, `rozlacz`, PTT) is consent for that one
+  transmission — the gate binds it to the kind, the recipient and
+  the content, so different content, a different recipient or reuse
+  are blocked. A thought from an explicit `mysl` command may wait
+  in the queue for the receiver's acceptance; it is still that one
+  ordered transmission.
+- Everything automatic or in the background — invite retransmission,
+  queued thoughts from a background source, resends, presence and
+  heartbeat, telemetry, XCAP, Przypał location, Mindshare, hosted
+  ASR — requires separate, conscious enabling and is off by
+  default. Conscious configuration (e.g. `--telemetry`,
+  `--redis-url`, one's own XCAP server) enables only its category
+  and only to the user's own endpoint/server.
+- Commands: `zgoda wlacz`, `zgoda wylacz`, `zgoda status`
+  (aliases `transmisja wlacz|wylacz`, `consent on|off`) in the
+  terminal, voice commands and the GUI Command field; the GUI also
+  has a "Zgoda na transmisje w tle" (background transmission
+  consent) button. Enabling the background at startup:
+  `--zgoda-automatyczna`.
+- `zgoda wylacz` acts immediately: it clears the thought and audio
+  frame queues, turns PTT off, invalidates tokens and stops
+  automatic sends. Turning consent back on resends and replays
+  nothing silently — it resumes only future transmissions.
+- The same gate is in the Rust (`zgoda wlacz|wylacz|status`), Node
+  and Kotlin (`zgoda wlacz|wylacz [channel]`) cores, with tests in
+  every language. An honest protocol exception in Python: minimal
+  content-free replies (`ringing`/`busy`/`text_ack`, the anti-spam
+  kick) work in a session started by the owner until
+  `zgoda wylacz`; they carry no content or location, but they do
+  confirm presence/receipt to a friend.
+
+## Chatbot (a bot, not a human; off by default)
+
+If someone is bored, they can talk to a chatbot, e.g. DeepSeek,
+another OpenAI-compatible endpoint, or a local Ollama. The chatbot
+is a separate bot contact in the address book (`relation="bot"`, id
+`chatbot`), clearly labelled as **a bot, not a human and not a
+friend**: it grants no user-to-user call right, has no access to
+the address book, location or other conversations, and never calls
+or writes first.
+
+- Off by default. Only the local owner enables it with
+  `chatbot wlacz` (also the GUI button or `zadzwon do chatbota`);
+  `chatbot wylacz` disables it, `chatbot status` shows the state.
+  Conversation only on the user's initiative:
+  `wiadomosc do chatbota <text>`, `mysl do chatbota <text>` or
+  `chatbot <text>`.
+- Replies are always labelled "Chatbot (bot, nie człowiek)"
+  (bot, not a human) and spoken with the system voice, never the
+  user's cloned voice. Bot history lives only in the session
+  (20-message limit) and is cleared on `chatbot wylacz`,
+  `rozlacz` and `zgoda wylacz`; one message is capped at
+  1000 characters.
+- Sending to the bot is an outgoing transmission: the sender
+  consent gate applies, an explicit command to the bot consents to
+  exactly that one message. Telemetry sees at most a
+  `chatbot.message` event and a length bucket, no content, no key.
+- **Privacy:** content sent to DeepSeek or another API goes to that
+  external provider under its rules. A local Ollama stays on the
+  device. The communicator shows this warning plainly on enable.
+- Configuration, key only from an environment variable, never in
+  the repo or packages:
+  - DeepSeek: `DEEPSEEK_API_KEY`, model `deepseek-chat` by default
+    (`DEEPSEEK_MODEL`), endpoint `https://api.deepseek.com`
+    (`DEEPSEEK_BASE_URL`).
+  - Another OpenAI-compatible endpoint: `OPENAI_API_KEY`,
+    `OPENAI_MODEL`, `OPENAI_BASE_URL`.
+  - Local Ollama (offline):
+    `COMMUNICATOR_CHATBOT_PROVIDER=ollama`, `OLLAMA_HOST`
+    (default `http://127.0.0.1:11434`), `OLLAMA_MODEL`
+    (default `llama3.2:3b`).
+  - Selection: `--chatbot-provider deepseek|openai|ollama`,
+    `--chatbot-model <model>`, or
+    `COMMUNICATOR_CHATBOT_PROVIDER` / `COMMUNICATOR_CHATBOT_MODEL`.
+  Without a key/endpoint the chatbot is unavailable with a clear
+  reason and the communicator works as before. No new dependencies
+  (HTTP via urllib). The Rust/Node/Kotlin cores carry a chatbot
+  interface with the same labelling and consent rule; see their
+  READMEs.
 
 ## The free call-management rule
 

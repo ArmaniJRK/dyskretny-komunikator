@@ -4,7 +4,7 @@
 // FLEX, two-tone, APRS, Meshtastic, LoRa, Bluetooth, Zigbee, Thread,
 // NFC, RFID, IMSI/ICCID/IMEI, satelitarne (satphone/Iridium/Globalstar/
 // Inmarsat/Thuraya/ISN/ESN/MEID), SIP, XCAP, radiowe (P25/MDC1200/
-// Fleetsync/NXDN/DMR) i IoT właściciela (MQTT/CoAP/RTSP/ONVIF/Modbus/
+// Fleetsync/NXDN/DMR) i IoT lokalnego właściciela (własne urządzenia; MQTT/CoAP/RTSP/ONVIF/Modbus/
 // BACnet/UPnP/Telnet) — jak pager bez numeru telefonu: konto i wpis
 // w książce adresowej działają bez telefonu. Każdy typ ma walidację
 // formatu i jedną postać kanoniczną (tę samą co w Pythonie i Rust);

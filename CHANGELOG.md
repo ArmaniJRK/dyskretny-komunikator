@@ -12,6 +12,48 @@ połączenia przez odbiorcę.
 
 ## 2026-12-23
 
+- **Chatbot jako osobny kontakt-bot** (`chatbot.py`,
+  `communicator.py`, `gui.py`, rdzenie Rust/Node/Kotlin): opcja
+  rozmowy z chatbotem, np. DeepSeek, innym endpointem zgodnym
+  z OpenAI albo lokalnym Ollama, jak się komuś nudzi. Bot jest
+  wyraźnie oznaczony (`relation="bot"`, „Chatbot (bot, nie
+  człowiek)”), nie jest człowiekiem ani znajomym, domyślnie
+  wyłączony, włącza go tylko właściciel lokalny (`chatbot wlacz`,
+  przycisk GUI), rozmowa tylko jego komendą (`wiadomosc/mysl do
+  chatbota <tekst>`, `chatbot <tekst>`), bot nigdy nie dzwoni ani
+  nie pisze pierwszy, bez dostępu do książki, lokalizacji i innych
+  rozmów. Odpowiedź oznaczona jako chatbot, głos systemowy, nigdy
+  sklonowany głos użytkownika; historia tylko w sesji, czyszczona
+  przy wyłączeniu/rozłączeniu/`zgoda wylacz`. Bramka zgody nadawcy
+  na dokładnie tę wiadomość, telemetria bez treści i bez klucza.
+  Klucz API tylko ze zmiennej środowiskowej (`DEEPSEEK_API_KEY`
+  itd.), model/endpoint konfigurowalne (`--chatbot-provider`,
+  `--chatbot-model`), bez klucza chatbot niedostępny z jasnym
+  powodem. Ostrzeżenie wprost: treść do DeepSeek/API idzie do
+  zewnętrznego dostawcy, Ollama lokalnie zostaje na urządzeniu.
+  Testy z fałszywym backendem, bez sieci; prawdziwe API DeepSeek
+  bez klucza użytkownika nieprzetestowane.
+
+- **Bramka zgody nadawcy i właściciel lokalny** (`sender_consent.py`,
+  `communicator.py`, `gui.py`, rdzenie Rust/Node/Kotlin): zasada
+  symetryczna do zasady odbiorcy — żadna transmisja nie wychodzi od
+  użytkownika bez jego zgody. Jawna komenda (`zadzwon`, `mysl`,
+  `powiedz`, `wiadomosc`, `odbierz`, `rozlacz`, PTT) jest zgodą na tę
+  jedną transmisję, wiązaną z rodzajem, odbiorcą i treścią; wszystko
+  automatyczne/w tle (retransmisja, kolejka myśli ze źródła w tle,
+  ponowna wysyłka, prezencja/heartbeat, telemetria, XCAP, lokalizacja
+  Przypała, Mindshare, hostowane ASR) wymaga osobnego świadomego
+  włączenia, domyślnie wyłączone. Komendy `zgoda wlacz|wylacz|status`
+  (też GUI), `--zgoda-automatyczna` na start; `zgoda wylacz` czyści
+  kolejkę myśli i ramek, gasi PTT i unieważnia tokeny, ponowne
+  włączenie niczego nie odsyła po cichu. Ta sama bramka w Rust, Node
+  i Kotlin z testami. Jednocześnie doprecyzowany model uprawnień:
+  właściciel/root jest zawsze lokalny — każdy użytkownik u siebie jest
+  tym „Armanim” z prawdziwym `ROOT_PERMISSION` tylko we własnym
+  systemie, nie ma globalnego administratora ani zdalnej zgody, cudzy
+  wpis z `ROOT_PERMISSION` nie daje władzy, `FAKEROOT_PERMISSION` to
+  historyczna nazwa mapowana na root właściciela lokalnego.
+
 - **Kotlin jako czwarty język rdzenia i tłumaczenia
   Kotlin2py/Kotlin2rust/Kotlin2node oraz odwrotnie**
   (`kotlin/`, `android/`, README): czysty Kotlin/JVM, zero

@@ -12,12 +12,15 @@ cargo test --offline
 cargo run --offline
 ```
 
-CLI demo ma przykładową książkę (Armani/Bakita) i komendy
+CLI demo ma przykładową książkę (Armani/Bakita; Armani to
+tylko przykładowy lokalny właściciel) i komendy
 z stdin: `ksiazka`, `zadzwon do bakita`, `odbierz`, `odrzuc`,
 `rozlacz`, `mysl <tekst>`, `powiedz <tekst>`,
 `wiadomosc <tekst>`, `kanal sluchawki|v2k`, `kanal wycisz|wlacz`,
 `dodaj adres <id> <ID>`, `dodaj telefon <id> <numer>`,
-`id telefon <numer>`, `koniec`.
+`id telefon <numer>`, `zgoda wlacz|wylacz|status`,
+`chatbot wlacz|wylacz|status`, `chatbot <tekst>`,
+`wiadomosc do chatbota <tekst>`, `koniec`.
 
 ## Reguła ID użytkownika
 
@@ -80,6 +83,73 @@ friend+enabled i akceptacja odbiorcy.
 | `phone` | Telefon E.164 — tylko ID alternatywne | `phone:+48600100200` |
 | `msisdn` | MSISDN E.164 — tylko ID alternatywne | `msisdn:+48600100200` |
 
+## Bramka zgody nadawcy
+
+Żadna transmisja wychodząca od użytkownika bez jego zgody
+(`src/sender_consent.rs`, bramka w sesji przed każdą wysyłką
+do transportu). Jawna komenda (`zadzwon`, `mysl`,
+`wiadomosc`, `powiedz`, `odbierz`, `odrzuc`, `rozlacz`) to
+zgoda na tę jedną transmisję i przechodzi zawsze; myśl
+z jawnej komendy `mysl` niesie tę jednorazową zgodę
+w kolejce, więc jej wypowiedzenie po akceptacji odbiorcy
+jest dokończeniem tej samej transmisji. Automatyczne / w tle
+— opróżnianie kolejki myśli przez mechanizm w tle (po
+czasie), ponowna wysyłka, automatyczna odpowiedź kontrolna,
+telemetria i XCAP — wymagają osobnego świadomego włączenia,
+domyślnie są wyłączone. Włącza je lokalny właściciel
+komendą `zgoda wlacz`, wyłącza `zgoda wylacz` (stan:
+`zgoda status`); samo włączenie nic nie wysyła, wyłączenie
+czyści kolejkę myśli i zapamiętaną ponowną wysyłkę, więc po
+ponownym włączeniu nic nie wraca po cichu. Telemetria
+i XCAP mają dodatkowo własne włączenie (domyślnie wyłączone
+/ bez konfiguracji), a ich automatyczny eksport ma iść
+przez funkcje bramki w `sender_consent.rs`.
+
+Właściciel/root jest zawsze lokalny: każdy użytkownik
+u siebie jest „Armanim” swojego systemu i tylko on zarządza
+swoją książką i bramką zgody. Nie ma globalnego
+administratora i nikt z zewnątrz nie ma ROOT_PERMISSION
+w cudzym systemie; przykłady z imieniem Armani to tylko
+przykładowy lokalny użytkownik.
+
+## Chatbot (bot, nie człowiek)
+
+Chatbot (np. DeepSeek) jest w rdzeniu Rust jako interfejs
+(`src/chatbot.rs`), wyraźnie oznaczony bot: stałe id
+`chatbot` (zarezerwowane w książce adresowej — nie da się
+dodać go jako kontaktu ani do niego zadzwonić) i etykieta
+„Chatbot (bot, nie człowiek)" przy każdej odpowiedzi,
+wypowiadanej głosem systemowym (`system_tts`), nigdy
+sklonowanym głosem użytkownika. Domyślnie wyłączony;
+włącza go tylko lokalny właściciel (`chatbot wlacz`, stan:
+`chatbot status`, wyłączenie: `chatbot wylacz`). Rozmowa
+tylko z inicjatywy użytkownika: `chatbot <tekst>` albo
+`wiadomosc do chatbota <tekst>`; bot nigdy nie pisze ani
+nie dzwoni pierwszy (nie ma takiego API). Pytanie wymaga
+jawnego tokenu zgody nadawcy na dokładnie tę treść do
+odbiorcy `chatbot` i przechodzi przez bramkę zgody nadawcy
+(w CLI token tworzy jawna komenda); bez tokenu nic nie
+wychodzi. Backend dostaje wyłącznie tekst pytania
+i historię sesji tego bota — bez książki adresowej,
+lokalizacji i innych rozmów. Historia żyje tylko w sesji
+w pamięci i jest czyszczona przy wyłączeniu/rozłączeniu;
+limit pytania 1000 znaków, jak wiadomości.
+
+Backend to trait `ChatbotBackend` z deterministycznym
+fałszywym backendem do testów (`FakeChatbotBackend`; w CLI
+jawnie przez `COMMUNICATOR_CHATBOT_BACKEND=fake`).
+Prawdziwe API DeepSeek/OpenAI wymaga HTTPS (TLS), którego
+biblioteka standardowa Rusta nie ma, a port nie używa
+zależności z crates.io — dlatego w Ruście nie ma klienta
+HTTP chatbota: prawdziwe API DeepSeek/OpenAI/Ollama jest
+w Pythonie (`chatbot.py`), a tu jest interfejs, reguły
+i status dostępności. Konfiguracja z env
+(`DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, `OLLAMA_HOST`) jest
+odczytywana wyłącznie do statusu: zapisywana jest tylko
+flaga obecności klucza, nigdy sam klucz — nie trafia on do
+statusu, logów ani `Debug`. Bez backendu/klucza chatbot
+jest niedostępny z powodem w `chatbot status`.
+
 ## Przeportowane
 
 - Książka adresowa (`src/address_book.rs`): friend/enabled,
@@ -110,17 +180,43 @@ friend+enabled i akceptacja odbiorcy.
   słuchawki/głośnik, wybór kanału, wyłączanie/wyciszanie przez
   odbiorcę w każdej chwili, fallback na słuchawki bez backendu
   V2K, bramka znajomy + akceptacja + przełącznik.
+- Bramka zgody nadawcy (`src/sender_consent.rs`, bramka
+  w `src/session.rs` przed każdą wysyłką do transportu):
+  jawna komenda to zgoda na tę jedną transmisję,
+  automatyczne / w tle (kolejka myśli po czasie, ponowna
+  wysyłka, telemetria, XCAP) domyślnie wyłączone,
+  `zgoda wlacz/wylacz/status`, wyłączenie czyści kolejkę
+  myśli bez cichego wznowienia (patrz „Bramka zgody
+  nadawcy" wyżej).
+- Chatbot (`src/chatbot.rs`): wyraźnie oznaczony bot (id
+  `chatbot` zarezerwowane w książce, nie znajomy), domyślnie
+  wyłączony, tylko `ask` użytkownika z tokenem zgody na
+  dokładnie tę treść, nigdy nie pisze pierwszy, odpowiedź
+  oznaczona i głosem systemowym, historia tylko w sesji;
+  trait backendu + fake do testów, prawdziwe API
+  DeepSeek/OpenAI/Ollama w Pythonie (patrz „Chatbot" wyżej).
 - Komendy CLI (`src/commands.rs`, `src/main.rs`): odpowiedniki
   `zadzwon` (cel: id, adres sieciowy albo numer telefonu),
   `rozlacz`, `mysl`, `wiadomosc`, `ksiazka`, `kanal`,
-  `dodaj adres`, `dodaj telefon`, `id telefon`.
+  `dodaj adres`, `dodaj telefon`, `id telefon`,
+  `zgoda wlacz/wylacz/status`, `chatbot wlacz/wylacz/status`,
+  `chatbot <tekst>`, `wiadomosc do chatbota <tekst>`.
 - Klient XCAP (`src/xcap.rs`): resource-lists i pres-rules
   mapowane na friend+enabled, transport pamięciowy, ETag/
   If-Match, domyślnie wyłączony bez konfiguracji. Telemetria
   (`src/telemetry.rs`): biała lista atrybutów jak w Pythonie,
   domyślnie wyłączona, bez sieci.
-- Testy (`tests/core.rs` 29 sztuk + `tests/parity.rs` 23 sztuki,
-  razem 52, `cargo test --offline`): obcy odrzucony, brak audio
+- Testy (`tests/core.rs` 29 sztuk + `tests/parity.rs` 23 sztuki
+  + `tests/sender_consent.rs` 9 sztuk + `tests/chatbot.rs`
+  10 sztuk, razem 71, `cargo test --offline`): chatbot
+  domyślnie wyłączony i nieznajomy, nie pisze pierwszy,
+  odpowiedź oznaczona głosem systemowym, bez backendu/klucza
+  niedostępny z powodem, brak tokenu zgody blokuje, historia
+  czyszczona po wyłączeniu, za długi tekst odrzucony; bramka
+  zgody nadawcy (automatyczna
+  bez zgody zablokowana, jawna komenda przechodzi, wyłączenie
+  czyści kolejkę bez cichego wznowienia, telemetria/XCAP bez
+  włączenia nic nie wysyłają), obcy odrzucony, brak audio
   przed akceptacją, myśl po akceptacji dostarczana, kanał V2K
   wyłączony przez odbiorcę blokuje, pusty tekst myśli
   odrzucony, wpis na samym MAC bez telefonu, kontakt po
@@ -152,9 +248,11 @@ przyszłe backendy, dziś działa tekst i odtwarzanie audio.
 | `voice_delivery.py` | `voice_delivery.rs` |
 | `xcap.py: XcapClient` | `xcap.rs: XcapClient` (transport pamięciowy; HTTP bez crates nieprzeportowany) |
 | `telemetry.py: Telemetry`, biała lista | `telemetry.rs: Telemetry`, biała lista |
+| brak odpowiednika w Pythonie (nowy moduł Rust) | `sender_consent.rs: SenderConsentGate` (bramka zgody nadawcy) |
+| `chatbot.py` (prawdziwe API DeepSeek/OpenAI/Ollama) | `chatbot.rs: Chatbot/ChatbotBackend` (interfejs + fake; HTTP/TLS bez crates nieprzeportowane) |
 | `communicator.py: parse_thought_command` | `commands.rs` |
 | transport w pamięci do testów | `transport.rs` |
-| `tests/test_*.py` | `tests/core.rs`, `tests/parity.rs` |
+| `tests/test_*.py` | `tests/core.rs`, `tests/parity.rs`, `tests/sender_consent.rs`, `tests/chatbot.rs` |
 
 ## Tabela Rust2py (odwrotność Py2rust)
 
@@ -169,10 +267,12 @@ przyszłe backendy, dziś działa tekst i odtwarzanie audio.
 | `voice_delivery.rs` | `voice_delivery.py` |
 | `xcap.rs: XcapClient` | `xcap.py: XcapClient` |
 | `telemetry.rs: Telemetry` | `telemetry.py: Telemetry` |
+| `sender_consent.rs: SenderConsentGate` | brak odpowiednika w Pythonie (do przeportowania) |
+| `chatbot.rs: Chatbot/ChatbotBackend` (interfejs + fake) | `chatbot.py` (prawdziwe API DeepSeek/OpenAI/Ollama) |
 | `commands.rs` | `communicator.py: parse_thought_command` |
 | `transport.rs` | transport w pamięci do testów |
 | `main.rs` / `lib.rs` | CLI / moduły Pythona w roocie repo |
-| `tests/core.rs`, `tests/parity.rs` | `tests/test_*.py` |
+| `tests/core.rs`, `tests/parity.rs`, `tests/sender_consent.rs`, `tests/chatbot.rs` | `tests/test_*.py` |
 
 Python jest implementacją odniesienia i ma więcej niż rdzeń
 Rust: kryptografię sieciową, transport UDP/Tor/Redis, GUI, ASR,
@@ -197,8 +297,10 @@ Rust ma go nieprzeportowanego bez crates):
 | `voice_delivery.rs` | `VoiceDelivery.kt` |
 | `xcap.rs: XcapClient` | `Xcap.kt: XcapClient` (+ `XcapHttp.kt` na JVM) |
 | `telemetry.rs` | `Telemetry.kt` |
+| `sender_consent.rs` | brak odpowiednika w Kotlinie (do przeportowania) |
+| `chatbot.rs` | brak odpowiednika w Kotlinie (do przeportowania) |
 | `transport.rs` / `commands.rs` / `main.rs` | `Transport.kt` / `Commands.kt` / `Main.kt` |
-| `tests/core.rs`, `tests/parity.rs` | `test/CoreTest.kt` |
+| `tests/core.rs`, `tests/parity.rs`, `tests/sender_consent.rs`, `tests/chatbot.rs` | `test/CoreTest.kt` |
 
 ## Nieprzeportowane (jeszcze)
 
@@ -217,7 +319,11 @@ Rust ma go nieprzeportowanego bez crates):
   (przeportowane są radiowe typy ID z katalogu, nie logika
   konsoli), transport HTTP klienta XCAP (klient z transportem
   pamięciowym jest w `src/xcap.rs`; HTTP bez crates
-  nieprzeportowany), eksporter OTLP telemetrii (rdzeń z białą
+  nieprzeportowany), prawdziwy klient HTTP chatbota
+  DeepSeek/OpenAI/Ollama (interfejs i fake są w
+  `src/chatbot.rs`, prawdziwe API w Pythonie `chatbot.py`;
+  HTTPS/TLS bez crates niedostępne), eksporter OTLP
+  telemetrii (rdzeń z białą
   listą jest w `src/telemetry.rs`), Offline Protocol, Przypał
   (osobny katalog `przypal/` w Pythonie).
 - Wczytywanie książki adresowej z JSON i CLI z flagami jak

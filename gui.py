@@ -9,7 +9,12 @@ Potem w przeglądarce telefonu: http://127.0.0.1:8765
 
 Zasady bez zmian: łączyć się może tylko friend+enabled z książki,
 audio płynie dopiero po akceptacji (CallManager.audio_allowed),
-obcy nie ma wstępu. GUI steruje prawdziwymi obiektami AddressBook
+obcy nie ma wstępu. Bramka zgody nadawcy właściciela lokalnego
+(sender_consent.py) działa też w GUI: jawne akcje (Połącz, Wyślij
+wiadomość, komendy zadzwon/mysl/powiedz/wiadomosc, PTT) to zgoda
+na tę jedną transmisję, transmisje w tle wymagają zgoda wlacz
+(przycisk albo komenda w polu Komenda), zgoda wylacz natychmiast
+je zatrzymuje i czyści kolejkę myśli. GUI steruje prawdziwymi obiektami AddressBook
 i Communicator; sesja UDP powstaje przy pierwszym połączeniu do
 znajomego (albo od razu, gdy podasz --user ID znajomego).
 Audio: jeśli dostępny jest sounddevice, GUI otwiera mikrofon i
@@ -31,6 +36,8 @@ from communicator import (
     command_help_text, parse_thought_command, rms_level,
     SAMPLES_PER_FRAME, USER_ALL, USER_NOONE,
 )
+from chatbot import CHATBOT_ID, CHATBOT_LABEL, ChatbotError, ChatbotSession
+from sender_consent import CATEGORY_TELEMETRY, SenderConsentGate
 from telemetry import configure_telemetry
 
 PAGE = """<!DOCTYPE html>
@@ -74,6 +81,8 @@ input{width:100%;box-sizing:border-box;font-size:17px;padding:14px;
 <button id="btn-end" class="danger" onclick="act('end')">📴 Rozłącz</button>
 <button id="btn-dnd" class="warn" onclick="act('dnd')">🔕 DND</button>
 <button id="btn-ptt" class="big" onclick="act('ptt')">🎙️ Nadawanie (PTT)</button>
+<button id="btn-consent" class="big warn" onclick="act('consent_toggle')">🛑 Zgoda na transmisje w tle: wyłączona</button>
+<button id="btn-chatbot" class="big" onclick="act('chatbot_toggle')">🤖 Chatbot (bot, nie człowiek): wyłączony</button>
 </section>
 <section><h2>Wiadomości</h2><div id="chat-peer" class="meta"></div>
 <div id="chat"></div>
@@ -83,7 +92,7 @@ input{width:100%;box-sizing:border-box;font-size:17px;padding:14px;
 </section>
 <section><h2>Książka adresowa</h2><div id="users"></div></section>
 <section><h2>Komenda</h2>
-<input id="cmd" placeholder="np. ksiazka, potem polacz bakita / rozlacz"
+<input id="cmd" placeholder="np. ksiazka, polacz bakita / rozlacz / zgoda wlacz / zgoda wylacz"
  onkeydown="if(event.key==='Enter')sendCmd()">
 <button class="big" onclick="sendCmd()">Wyślij komendę</button>
 <div id="log"></div></section>
@@ -99,6 +108,8 @@ if(new URLSearchParams(location.search).get('telemetry')==='1'){
     .catch(()=>{});
 }
 function trecord(event, outcome, attrs){
+  // zgoda wylacz w GUI zatrzymuje też telemetrię strony.
+  if(window.__consentDisabled) return;
   if(window.__telemetry) window.__telemetry.record(event, outcome, attrs||{});
 }
 function lengthBucket(n){
@@ -144,6 +155,16 @@ function refresh(s){
     '🎙️ Nadawanie (PTT)';
   document.getElementById('btn-dnd').textContent=s.dnd?
     '🔕 DND: WŁĄCZONE':'🔕 DND';
+  const consent=s.sender_consent||{};
+  window.__consentDisabled=!!consent.explicitly_disabled;
+  document.getElementById('btn-consent').textContent=
+    consent.automatic_enabled?
+    '✅ Zgoda na transmisje w tle: WŁĄCZONA (dotknij, aby wyłączyć)':
+    '🛑 Zgoda na transmisje w tle: wyłączona (dotknij, aby włączyć)';
+  const bot=s.chatbot||{};
+  document.getElementById('btn-chatbot').textContent=bot.enabled?
+    '🤖 Chatbot (bot, nie człowiek): WŁĄCZONY (dotknij, aby wyłączyć)':
+    '🤖 Chatbot (bot, nie człowiek): wyłączony (dotknij, aby włączyć)';
   document.getElementById('chat-peer').textContent=s.peer?
     'Rozmowa z: '+s.peer.display_name+' ('+s.peer.id+')':
     'Wybierz znajomego przyciskiem 💬 Napisz w książce.';
@@ -192,7 +213,7 @@ class GuiBackend:
                  passphrase: str | None = None, listen_port: int = 5005,
                  dnd: bool = False, session_factory=None,
                  telemetry=None, tts: str | None = None,
-                 piper_tts=None):
+                 piper_tts=None, sender_consent=None, chatbot=None):
         self.book = book
         self.book_path = book_path
         self.passphrase = passphrase
@@ -203,8 +224,25 @@ class GuiBackend:
         self.audio_note = "audio: sesja jeszcze nieutworzona"
         self._lock = threading.RLock()
         self.telemetry = telemetry
+        # Bramka zgody nadawcy właściciela lokalnego: istnieje też
+        # przed sesją, więc zgoda wylacz działa od razu w GUI.
+        self.sender_consent = sender_consent or SenderConsentGate()
+        if telemetry is not None and getattr(telemetry, "enabled",
+                                             False) \
+                and not self.sender_consent.explicitly_disabled:
+            self.sender_consent.enable_category(CATEGORY_TELEMETRY)
+            attach = getattr(telemetry, "attach_sender_consent", None)
+            if attach is not None:
+                attach(self.sender_consent)
         self.tts = tts
         self.piper_tts = piper_tts
+        # Chatbot: osobny kontakt-bot, nie człowiek i nie znajomy,
+        # domyślnie wyłączony; działa też bez sesji ze znajomym.
+        self.chatbot = chatbot or ChatbotSession.from_env()
+        _bot = book.chatbot_contact()
+        if _bot is not None and _bot.enabled:
+            self.chatbot.enabled = True
+        self.sender_consent.on_disable(self.chatbot.clear_history)
         self._session_factory = session_factory or self._make_session
 
     def _make_session(self, user_id: str) -> Communicator:
@@ -213,7 +251,8 @@ class GuiBackend:
             listen_port=self.listen_port, passphrase=self.passphrase,
             dnd=self.dnd, address_book_path=self.book_path,
             telemetry=self.telemetry, tts=self.tts,
-            piper_tts=self.piper_tts)
+            piper_tts=self.piper_tts,
+            sender_consent=self.sender_consent, chatbot=self.chatbot)
 
     def ensure_session(self, user_id: str) -> Communicator:
         """Sesja tylko dla friend+enabled; require_friend w
@@ -224,6 +263,11 @@ class GuiBackend:
                     self.session.switch_peer(user_id)
                 return self.session
             session = self._session_factory(user_id)
+            if getattr(session, "sender_consent", None) \
+                    is not self.sender_consent:
+                # Sesja z własnej fabryki: bramka GUI jest tą jedną
+                # bramką właściciela lokalnego dla tej sesji.
+                session.attach_sender_consent(self.sender_consent)
             self.session = session
             self._start_session_threads(session)
             return session
@@ -247,16 +291,12 @@ class GuiBackend:
             if session.voice_isolator is not None:
                 pcm = session.voice_isolator.process(pcm)
             session._feed_speech(pcm)
-            if not session.transmitting.is_set() \
-                    or not session.call.audio_allowed:
-                return
             if session.config.vad_threshold > 0 and \
                     rms_level(pcm) < session.config.vad_threshold:
                 return
-            try:
-                session._send_queue.put_nowait(pcm)
-            except Exception:
-                pass
+            # Bramka zgody nadawcy: ramka tylko przy jawnym PTT
+            # i zaakceptowanym połączeniu.
+            session.enqueue_mic_frame(pcm)
 
         def audio_loop():
             try:
@@ -284,8 +324,65 @@ class GuiBackend:
         threading.Thread(target=audio_loop, daemon=True).start()
 
     # -- akcje -----------------------------------------------------
+    def set_sender_consent(self, enabled: bool) -> str:
+        """zgoda wlacz/wylacz z GUI (przycisk albo komenda)."""
+        with self._lock:
+            if self.session is not None:
+                self.session.set_sender_consent(enabled)
+            elif enabled:
+                self.sender_consent.enable_automatic()
+            else:
+                self.sender_consent.disable()
+            return ("Zgoda nadawcy: transmisje automatyczne/w tle "
+                    + ("WŁĄCZONE. Wyłączenie: zgoda wylacz."
+                       if enabled else
+                       "WYŁĄCZONE. Kolejka myśli i wysyłki "
+                       "wyczyszczona, nadawanie zatrzymane."))
+
+    def set_chatbot_enabled(self, enabled: bool) -> str:
+        """chatbot wlacz/wylacz z GUI: tylko właściciel lokalny."""
+        with self._lock:
+            try:
+                self.book.set_chatbot_enabled(enabled)
+            except ValueError as exc:
+                return str(exc)
+            self._save()
+            if enabled:
+                return (self.chatbot.enable() + " Pisz komendą: "
+                        "wiadomosc do chatbota <tekst>.")
+            self.chatbot.disable()
+            return (f"{CHATBOT_LABEL} wyłączony, historia rozmowy "
+                    "z botem wyczyszczona.")
+
+    def ask_chatbot(self, text: str) -> str:
+        """Wiadomość do bota z jawnej komendy; bramka zgody nadawcy."""
+        with self._lock:
+            cleaned = (text or "").strip()
+            token = self.sender_consent.issue_explicit(
+                "chatbot", peer_id=CHATBOT_ID, payload=cleaned)
+            try:
+                reply = self.chatbot.ask(
+                    cleaned, consent_gate=self.sender_consent,
+                    consent_token=token)
+            except (ChatbotError, PermissionError, ValueError) as exc:
+                self.sender_consent.revoke(token)
+                return str(exc)
+            return reply.formatted()
+
     def action(self, action: str, user_id: str | None = None) -> str:
         with self._lock:
+            if action in ("consent_toggle", "consent_on",
+                          "consent_off"):
+                enabled = (not self.sender_consent.automatic_enabled
+                           if action == "consent_toggle"
+                           else action == "consent_on")
+                return self.set_sender_consent(enabled)
+            if action in ("chatbot_toggle", "chatbot_on",
+                          "chatbot_off"):
+                enabled = (not self.chatbot.enabled
+                           if action == "chatbot_toggle"
+                           else action == "chatbot_on")
+                return self.set_chatbot_enabled(enabled)
             if action == "call":
                 if not user_id:
                     return "Wybierz znajomego z książki."
@@ -330,9 +427,9 @@ class GuiBackend:
                     return ("Brak zaakceptowanego połączenia — "
                             "nadawanie zablokowane.")
                 if session.transmitting.is_set():
-                    session.transmitting.clear()
+                    session.set_ptt_transmitting(False)
                     return "Nadawanie: wyłączone"
-                session.transmitting.set()
+                session.set_ptt_transmitting(True)
                 return "Nadawanie: WŁĄCZONE"
             return f"Nieznana akcja: {action}"
 
@@ -372,6 +469,34 @@ class GuiBackend:
                 if self.session is not None:
                     self.session.book_mode.exit()
                 return "Wyszedłeś z książki adresowej."
+            if command == "sender_consent":
+                if parsed.argument == "on":
+                    return self.set_sender_consent(True)
+                if parsed.argument == "off":
+                    return self.set_sender_consent(False)
+                status = self.sender_consent.status()
+                return ("Zgoda nadawcy: transmisje w tle "
+                        + ("WŁĄCZONE" if status["automatic_enabled"]
+                           else "wyłączone")
+                        + f", kategorie: {status['categories'] or 'brak'}"
+                        + ". Komendy: zgoda wlacz | zgoda wylacz.")
+            if command in ("chatbot", "chatbot_ask"):
+                if command == "chatbot_ask":
+                    return self.ask_chatbot(parsed.text or "")
+                if parsed.argument == "on":
+                    return self.set_chatbot_enabled(True)
+                if parsed.argument == "off":
+                    return self.set_chatbot_enabled(False)
+                status = self.chatbot.status()
+                return (f"{CHATBOT_LABEL}: "
+                        + ("włączony" if status["enabled"]
+                           else "wyłączony")
+                        + (f", backend {status['provider']} "
+                           f"({status['model']})"
+                           if status["available"]
+                           else f", niedostępny: {status['reason']}")
+                        + ". Komendy: chatbot wlacz | chatbot "
+                          "wylacz | wiadomosc do chatbota <tekst>.")
             hint = self.book_mode.blocked_hint(command)
             if hint:
                 return hint
@@ -535,6 +660,8 @@ class GuiBackend:
                          session.piper_tts.available}
                     if session else None),
                 "book_mode": self.book_mode.in_book,
+                "sender_consent": self.sender_consent.status(),
+                "chatbot": self.chatbot.status(),
                 "peer": ({"id": session.peer_user.id,
                           "display_name":
                               session.peer_user.display_name}
@@ -631,6 +758,10 @@ def main(argv=None) -> int:
     parser.add_argument("--passphrase",
                         help="hasło ogólne; lepiej passphrase_env w książce")
     parser.add_argument("--dnd", action="store_true")
+    parser.add_argument("--zgoda-automatyczna", action="store_true",
+                        help="świadomie włącz transmisje automatyczne/"
+                             "w tle nadawcy (domyślnie wyłączone; "
+                             "przycisk/komenda zgoda wlacz/wylacz)")
     parser.add_argument("--telemetry", action="store_true",
                         help="włącz telemetrię OpenTelemetry "
                              "(domyślnie wyłączona; strona GUI: "
@@ -640,6 +771,20 @@ def main(argv=None) -> int:
                         help="eksporter telemetrii: console albo otlp")
     parser.add_argument("--telemetry-endpoint",
                         help="endpoint OTLP podany przez Ciebie")
+    parser.add_argument("--chatbot-provider",
+                        choices=["deepseek", "openai", "ollama"],
+                        default=None,
+                        help="dostawca chatbota (bot, nie człowiek; "
+                             "domyślnie wyłączony, włącza komenda "
+                             "chatbot wlacz): deepseek "
+                             "(DEEPSEEK_API_KEY), openai (inny "
+                             "endpoint zgodny z OpenAI, "
+                             "OPENAI_API_KEY) albo ollama "
+                             "(lokalnie, offline); klucz tylko "
+                             "ze zmiennej środowiskowej")
+    parser.add_argument("--chatbot-model", default=None,
+                        help="model chatbota, np. deepseek-chat "
+                             "(domyślnie) albo nazwa modelu Ollama")
     parser.add_argument("--tts", choices=["auto", "piper", "system"],
                         default=None,
                         help="backend syntezy myśli/powiedz: auto "
@@ -658,6 +803,12 @@ def main(argv=None) -> int:
                              "sklonowanego głosu Pipera .onnx")
     args = parser.parse_args(argv)
 
+    import os
+    if args.chatbot_provider:
+        os.environ["COMMUNICATOR_CHATBOT_PROVIDER"] = \
+            args.chatbot_provider
+    if args.chatbot_model:
+        os.environ["COMMUNICATOR_CHATBOT_MODEL"] = args.chatbot_model
     book_path = Path(args.address_book)
     book = AddressBook.load(book_path)
     telemetry = configure_telemetry(
@@ -671,6 +822,8 @@ def main(argv=None) -> int:
         book, book_path=book_path, passphrase=args.passphrase,
         listen_port=args.listen_port, dnd=args.dnd,
         telemetry=telemetry, tts=args.tts,
+        sender_consent=SenderConsentGate(
+            automatic_enabled=args.zgoda_automatyczna),
         piper_tts=PiperTTS.from_env(binary=args.piper_bin,
                                     model=args.piper_model,
                                     backend=args.piper_backend)

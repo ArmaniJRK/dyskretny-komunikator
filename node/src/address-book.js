@@ -12,6 +12,10 @@
 //
 // Obcy nie ingeruje w cudzą książkę: protokół nie ma zdalnych komend
 // administracyjnych, a wpis w cudzej książce nie daje żadnej władzy.
+// Właściciel książki (selfUser) to lokalny owner/root własnego
+// systemu: każdy użytkownik u siebie jest takim „Armanim”, brak
+// globalnego administratora i nikt z zewnątrz nie ma
+// ROOT_PERMISSION w cudzym systemie.
 
 import {
   detectSatelliteNetwork,
@@ -38,7 +42,13 @@ export function relationLabelPl(relation) {
 
 export const USER_ALL = 'all'; // wszyscy aktywni znajomi
 export const USER_NOONE = 'noone'; // nikt
-export const RESERVED_USER_IDS = Object.freeze([USER_ALL, USER_NOONE]);
+// Chatbot (chatbot.js) to oznaczony bot, nie człowiek i nie
+// znajomy: id jest zarezerwowane, żeby nie dało się dodać bota
+// do książki ani podszyć się pod niego jako kontakt.
+export const USER_CHATBOT = 'chatbot';
+export const RESERVED_USER_IDS = Object.freeze([
+  USER_ALL, USER_NOONE, USER_CHATBOT,
+]);
 
 const USER_ID_RE = /^[a-z0-9][a-z0-9_-]{0,15}$/;
 
@@ -215,7 +225,8 @@ export class AddressBook {
     if (RESERVED_USER_IDS.includes(user.id)) {
       throw new Error(
         `Id '${user.id}' jest zarezerwowane: all = wszyscy, `
-        + 'noone = nikt. Wybierz inne id użytkownika.',
+        + 'noone = nikt, chatbot = bot (nie człowiek i nie znajomy). '
+        + 'Wybierz inne id użytkownika.',
       );
     }
     if (user.id === this.selfUser.id) {

@@ -13,6 +13,12 @@ votera i recall jest gotowa i przetestowana. Zasady komunikatora bez
 zmian: kanał może zawierać tylko znajomych z książki (friend), obcy
 ANI jest odrzucany, audio tylko po akceptacji — dispatch nie omija
 zgody, tylko organizuje rozmowy z już zaakceptowanymi znajomymi.
+Nadanie dispatch (PTT/simulcast/cross-patch) to transmisja
+automatyczna właściciela lokalnego systemu: z podpiętą bramką
+zgody nadawcy (sender_consent.py, kategoria mindshare) cele PTT
+i routing audio działają tylko przy świadomym zgoda wlacz;
+domyślnie bramka blokuje nadanie. Bez bramki moduł jest tylko
+lokalną logiką konsoli i sam nic nie transmituje.
 """
 from __future__ import annotations
 
@@ -126,8 +132,10 @@ class DispatchConsole:
     Bez tej funkcji konsola przyjmuje każdego (tryb testowy/lokalny).
     """
 
-    def __init__(self, is_friend=None, recall_seconds: float = 60.0):
+    def __init__(self, is_friend=None, recall_seconds: float = 60.0,
+                 sender_consent=None):
         self._is_friend = is_friend or (lambda _uid: True)
+        self._sender_consent = sender_consent
         self.channels: dict[str, DispatchChannel] = {}
         self._patches: set[frozenset[str]] = set()
         self._recall: deque[tuple[float, str, bytes]] = deque()
@@ -168,6 +176,13 @@ class DispatchConsole:
                 f"Ton alarmowy: {ALERT_TONES}, nie {tone!r}.")
         self._channel(name).alert_tone = tone
 
+    def _consent_allows_dispatch(self) -> bool:
+        if self._sender_consent is None:
+            return True
+        from sender_consent import CATEGORY_MINDSHARE
+        return self._sender_consent.allows_automatic(
+            CATEGORY_MINDSHARE)
+
     # PTT / simulcast -----------------------------------------------------
     def ptt_targets(self, channel: str | None = None) -> list[str]:
         """Do kogo idzie nadanie PTT.
@@ -176,7 +191,11 @@ class DispatchConsole:
         channel=nazwa -> PTT per linia, tylko ten kanał.
         Simulcast: nadanie na kilka kanałów naraz (globalny PTT).
         Zwraca id odbiorców bez duplikatów, w kolejności kanałów.
+        Z bramką zgody nadawcy bez zgoda wlacz: pusta lista,
+        nadanie zablokowane.
         """
+        if not self._consent_allows_dispatch():
+            return []
         if channel is not None:
             names = [channel]
         else:
@@ -212,8 +231,12 @@ class DispatchConsole:
                       for other in patch if other != name)
 
     def route_audio(self, source_channel: str) -> list[str]:
-        """Kanały, na które trafia audio z kanału źródłowego (patch)."""
+        """Kanały, na które trafia audio z kanału źródłowego (patch).
+
+        Z bramką zgody nadawcy bez zgoda wlacz: pusta lista."""
         self._channel(source_channel)
+        if not self._consent_allows_dispatch():
+            return []
         return [source_channel] + self.patched_with(source_channel)
 
     # ANI / Emergency -----------------------------------------------------

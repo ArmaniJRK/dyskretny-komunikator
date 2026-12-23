@@ -12,9 +12,13 @@
 // prostu odrzucana, więc treść nie ma jak trafić do rekordu nawet
 // przez pomyłkę wywołującego.
 //
-// Telemetria jest domyślnie WYŁĄCZONA. Włącza ją świadomie użytkownik:
-// parametrem enabled = true albo zmienną środowiskową
-// COMMUNICATOR_TELEMETRY=1. Rekordy idą do sinka w pamięci (funkcja,
+// Telemetria jest domyślnie WYŁĄCZONA i ma podwójną bramkę:
+// włącza ją świadomie lokalny właściciel (enabled = true albo
+// COMMUNICATOR_TELEMETRY=1) ORAZ kanał zgody nadawcy
+// (zgoda wlacz telemetria, SenderConsent.kt). Sama zmienna
+// środowiskowa ani sam enabled nie wystarczą: bez zgody nadawcy
+// żaden rekord nie wychodzi, także do konsoli. Rekordy idą do
+// sinka w pamięci (funkcja,
 // np. w testach), a bez sinka lokalnie do konsoli — nigdy do sieci
 // (eksporter OTLP jest w Pythonie i w js/ dla GUI; rdzeń Kotlin celowo
 // go nie ma, tak jak rdzeń Node).
@@ -115,11 +119,15 @@ fun telemetryEnabledFromEnv(environ: Map<String, String>): Boolean =
  *   przyjmująca rekord (Map z kluczami name/attributes/duration_ms);
  *   bez sinka włączona telemetria pisze lokalnie do konsoli.
  * @param environ środowisko (testy); domyślnie System.getenv().
+ * @param consent bramka zgody nadawcy; rekordy wychodzą tylko przy
+ *   włączonym kanale TELEMETRY. Session podstawia tu swoją zgodę,
+ *   więc `zgoda wlacz telemetria` w CLI otwiera tę bramkę.
  */
 class Telemetry(
     enabled: Boolean? = null,
     private val sink: ((Map<String, Any?>) -> Unit)? = null,
     environ: Map<String, String> = System.getenv(),
+    var consent: SenderConsent = SenderConsent(),
 ) {
     /** Czy telemetria jest włączona (świadomie albo ze środowiska). */
     val enabled: Boolean = enabled ?: telemetryEnabledFromEnv(environ)
@@ -134,15 +142,22 @@ class Telemetry(
     val exporter: String = if (sink != null) "memory" else "console"
 
     /** Powód stanu, do diagnostyki (jak w Node). */
-    val reason: String = when {
-        !this.enabled -> "telemetria wyłączona (domyślnie)"
-        sink != null -> "telemetria włączona, odbiorca w pamięci"
-        else -> "telemetria włączona, zapis lokalny (konsola)"
-    }
+    val reason: String
+        get() = when {
+            !enabled -> "telemetria wyłączona (domyślnie)"
+            !consent.isEnabled(BackgroundChannel.TELEMETRY) ->
+                "telemetria włączona, ale brak zgody nadawcy " +
+                    "(zgoda wlacz telemetria): nic nie wychodzi"
+            sink != null -> "telemetria włączona, odbiorca w pamięci"
+            else -> "telemetria włączona, zapis lokalny (konsola)"
+        }
 
-    /** Czy zdarzenia są faktycznie zapisywane. */
+    /**
+     * Czy zdarzenia są faktycznie zapisywane: włączona telemetria
+     * i włączony kanał zgody nadawcy TELEMETRY.
+     */
     val active: Boolean
-        get() = enabled
+        get() = enabled && consent.isEnabled(BackgroundChannel.TELEMETRY)
 
     /**
      * Zapisuje zdarzenie z zamkniętej listy KNOWN_EVENTS; inne nazwy są
@@ -226,25 +241,29 @@ class Telemetry(
 }
 
 // ---------------------------------------------------------------------------
-// Globalna instancja: domyślnie wyłączona, konfiguruje ją wywołujący
+// Instancja procesu (lokalna, nie żaden globalny administrator):
+// domyślnie wyłączona, konfiguruje ją lokalny właściciel aplikacji
 // (telemetry.py / Node: get_telemetry / set_telemetry / configure)
 // ---------------------------------------------------------------------------
 
 @Volatile
-private var globalTelemetry: Telemetry = Telemetry(enabled = false)
+private var processTelemetry: Telemetry = Telemetry(enabled = false)
 
-fun getTelemetry(): Telemetry = globalTelemetry
+fun getTelemetry(): Telemetry = processTelemetry
 
 fun setTelemetry(t: Telemetry): Telemetry {
-    globalTelemetry = t
+    processTelemetry = t
     return t
 }
 
 /**
- * Buduje i ustawia globalną telemetrię. enabled = null oznacza decyzję
- * ze zmiennej COMMUNICATOR_TELEMETRY (domyślnie wyłączone).
+ * Buduje i ustawia telemetrię procesu. enabled = null oznacza decyzję
+ * ze zmiennej COMMUNICATOR_TELEMETRY (domyślnie wyłączone). Bez
+ * włączonego kanału zgody TELEMETRY w [consent] nic nie wychodzi.
  */
 fun configureTelemetry(
     enabled: Boolean? = null,
     sink: ((Map<String, Any?>) -> Unit)? = null,
-): Telemetry = setTelemetry(Telemetry(enabled = enabled, sink = sink))
+    consent: SenderConsent = SenderConsent(),
+): Telemetry =
+    setTelemetry(Telemetry(enabled = enabled, sink = sink, consent = consent))

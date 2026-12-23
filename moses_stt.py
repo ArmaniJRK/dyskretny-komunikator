@@ -6,7 +6,9 @@ przydatne przy krótkich komendach typu „rozlacz”.
 
 Uwaga: to usługa hostowana (w Niemczech, wymaga klucza API i sieci),
 w przeciwieństwie do offline'owego Voska. Wybierana świadomie flagą
-``--asr-engine moses``; domyślnym silnikiem ASR zostaje Vosk.
+``--asr-engine moses`` (kategoria cloud_stt bramki zgody nadawcy;
+zgoda wylacz zatrzymuje wysyłkę audio mikrofonu); domyślnym
+silnikiem ASR zostaje Vosk.
 Klucz API: zmienna środowiskowa MOSES_API_KEY. Bez zainstalowanego
 pakietu albo bez klucza moduł zgłasza niedostępność, a program działa
 dalej na komendach wpisywanych / Vosku.
@@ -25,7 +27,7 @@ SAMPLE_RATE = 16_000
 POLISH_COMMAND_WORDS = {
     "rozlacz", "odbierz", "odrzuc", "polacz", "zadzwon", "ksiazka",
     "wyjdz", "dodaj", "usun", "oznacz", "odznacz", "powiedz", "nadaj",
-    "koniec", "wycisz", "wlacz",
+    "koniec", "wycisz", "wlacz", "zgoda", "transmisja",
 }
 
 

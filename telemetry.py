@@ -14,7 +14,7 @@ prostu odrzucana, więc treść nie ma jak trafić do spana nawet
 przez pomyłkę wywołującego.
 
 Telemetria jest domyślnie WYŁĄCZONA. Włącza ją świadomie
-użytkownik: flagą --telemetry albo zmienną środowiskową
+właściciel lokalnego systemu: flagą --telemetry albo zmienną środowiskową
 COMMUNICATOR_TELEMETRY=1. Eksporter domyślnie jest konsolowy
 (lokalny, bez sieci). Eksporter sieciowy OTLP działa tylko, gdy
 użytkownik sam poda endpoint (flaga --telemetry-endpoint albo
@@ -63,7 +63,7 @@ _ALLOWED_STRING_VALUES: dict[str, frozenset[str]] = {
     "channel": frozenset({"headphones", "v2k"}),
     "mode": frozenset({"cloned_voice", "piper_cloned_voice", "system_tts",
                        "text"}),
-    "source": frozenset({"typed", "file", "external"}),
+    "source": frozenset({"typed", "file", "external", "chatbot"}),
     "direction": frozenset({"out", "in", "local"}),
     "length_bucket": frozenset({
         "0", "1-10", "11-50", "51-200", "201-1000", "1000+",
@@ -82,7 +82,7 @@ KNOWN_EVENTS = frozenset({
     "thought.submit", "thought.queued", "thought.delivered",
     "thought.expired", "thought.cleared",
     "voice.synthesis", "voice.channel", "voice.delivery",
-    "message.text",
+    "message.text", "chatbot.message",
 })
 
 
@@ -141,8 +141,15 @@ class Telemetry:
                  exporter: str | None = None,
                  endpoint: str | None = None,
                  sink: Callable[[dict], None] | None = None,
-                 span_exporter=None) -> None:
+                 span_exporter=None,
+                 sender_consent=None) -> None:
         self.enabled = bool(enabled)
+        # Bramka zgody nadawcy (sender_consent.py): telemetria to
+        # transmisja automatyczna/w tle właściciela lokalnego.
+        # enabled=True to jego świadome włączenie; podpięta bramka
+        # po zgoda wylacz blokuje każdy zapis, zgoda wlacz wznawia
+        # tylko przyszłe zdarzenia.
+        self._sender_consent = sender_consent
         self.exporter = exporter
         self.endpoint = endpoint
         self.available = False   # czy SDK OpenTelemetry działa
@@ -247,12 +254,25 @@ class Telemetry:
         self.exporter = exporter_kind
         self.reason = f"telemetria włączona, eksporter {exporter_kind}"
 
+    def attach_sender_consent(self, gate) -> None:
+        """Podpina bramkę zgody nadawcy sesji do telemetrii."""
+        self._sender_consent = gate
+
+    def _consent_allows(self) -> bool:
+        gate = self._sender_consent
+        if gate is None:
+            # Sam enabled=True jest świadomym włączeniem właściciela.
+            return True
+        from sender_consent import CATEGORY_TELEMETRY
+        return gate.allows_automatic(CATEGORY_TELEMETRY)
+
     # -- zapis zdarzeń -----------------------------------------------------
 
     @property
     def active(self) -> bool:
-        """Czy zdarzenia są faktycznie zapisywane."""
-        return self.enabled and (self.available or self._sink is not None)
+        """Czy zdarzenia są faktycznie zapisywane (też zgoda nadawcy)."""
+        return (self.enabled and self._consent_allows()
+                and (self.available or self._sink is not None))
 
     def record(self, event: str, outcome: str = "ok",
                **attributes) -> None:
@@ -336,7 +356,8 @@ def configure_telemetry(*, enabled: bool | None = None,
                         exporter: str | None = None,
                         endpoint: str | None = None,
                         environ: dict | None = None,
-                        sink=None, span_exporter=None) -> Telemetry:
+                        sink=None, span_exporter=None,
+                        sender_consent=None) -> Telemetry:
     """Buduje i ustawia globalną telemetrię z flag i środowiska.
 
     enabled=None oznacza decyzję ze zmiennej COMMUNICATOR_TELEMETRY
@@ -355,7 +376,14 @@ def configure_telemetry(*, enabled: bool | None = None,
                     or env.get(ENV_OTEL_ENDPOINT) or None)
     if endpoint and exporter is None:
         exporter = EXPORTER_OTLP
+    if sender_consent is not None and enabled \
+            and not sender_consent.explicitly_disabled:
+        # Świadome włączenie telemetrii włącza jej kategorię
+        # w bramce nadawcy; zgoda wylacz dalej ją zatrzymuje.
+        from sender_consent import CATEGORY_TELEMETRY
+        sender_consent.enable_category(CATEGORY_TELEMETRY)
     telemetry = Telemetry(enabled=enabled, exporter=exporter,
                           endpoint=endpoint, sink=sink,
-                          span_exporter=span_exporter)
+                          span_exporter=span_exporter,
+                          sender_consent=sender_consent)
     return set_telemetry(telemetry)

@@ -15,7 +15,10 @@ import kotlin.system.exitProcess
 // Przykładowa książka pokazuje regułę ID: Armani ma tylko adres
 // sieciowy MAC (bez telefonu), Bakita ma MAC i opcjonalny numer,
 // Jan ma pager i jest domyślnie disabled, Ewa to kontakt bez
-// prawa połączenia.
+// prawa połączenia. Armani jest tu przykładowym lokalnym
+// właścicielem/rootem swojego systemu: każdy użytkownik u siebie
+// jest „Armanim", nie ma globalnego administratora i nikt
+// z zewnątrz nie ma ROOT_PERMISSION w cudzym systemie.
 
 private fun relationFromWord(word: String?): Relation = when (word) {
     "friend" -> Relation.FRIEND
@@ -72,6 +75,14 @@ private class Demo {
     )
     val transport: InMemoryTransport = InMemoryTransport()
     val synthesizer: FakeSynthesizer = FakeSynthesizer()
+    // Jedna zgoda lokalnego właściciela na całe demo (przełączenie
+    // rozmówcy jej nie resetuje ani nie włącza po cichu).
+    val consent: SenderConsent = SenderConsent()
+    // Chatbot (bot, nie człowiek, nie znajomy): backend z env
+    // właściciela (DEEPSEEK_API_KEY albo Ollama), ale domyślnie
+    // WYŁĄCZONY do jawnego `chatbot wlacz`. Sama konfiguracja
+    // niczego nie włącza ani nie wysyła.
+    val chatbot: Chatbot = Chatbot(chatbotBackendFromEnv(), consent)
     var session: Session = newSession("bakita")
 
     private fun newSession(peerSelector: String): Session = Session(
@@ -81,6 +92,7 @@ private class Demo {
         synthesizer = synthesizer,
         voiceProfile = SenderVoiceProfile(book.selfUser.id, book.selfUser.displayName),
         deliveryRouter = router,
+        consent = consent,
     )
 
     fun printBook() {
@@ -93,6 +105,12 @@ private class Demo {
         }
         println(format(book.selfUser))
         for (user in book.users.values) println(format(user))
+        // Poza książką: bot nie jest znajomym ani kontaktem.
+        println(
+            "  ${CHATBOT_ID.padEnd(10)} $CHATBOT_LABEL — poza książką, " +
+                "połączenie: NIE, chatbot: " +
+                if (chatbot.enabled) "włączony" else "wyłączony",
+        )
     }
 
     /** Wykonuje jedną komendę; zwraca false, gdy demo ma się skończyć. */
@@ -104,6 +122,15 @@ private class Demo {
             "book" -> printBook()
             "exit_book" -> println("Wyszedłeś z książki.")
             "call" -> {
+                if (parsed.targetId in setOf(CHATBOT_ID, "chatbota")) {
+                    // Bot nie jest znajomym: nie dzwoni i nie odbiera.
+                    println(
+                        "$CHATBOT_LABEL nie jest znajomym z książki: " +
+                            "nie da się do niego zadzwonić. Pytanie: " +
+                            "chatbot <tekst> (po chatbot wlacz).",
+                    )
+                    return true
+                }
                 val friend = book.resolveSelection(parsed.targetId!!).first()
                 if (friend.id != session.peerId) {
                     session = newSession(friend.id)
@@ -192,6 +219,14 @@ private class Demo {
                 println("Twój adres sieciowy: ${book.selfUser.networkId}")
             }
             "add_user" -> {
+                if (parsed.targetId == CHATBOT_ID) {
+                    // Bot nie wchodzi do książki jako znajomy/kontakt.
+                    println(
+                        "$CHATBOT_LABEL jest poza książką adresową: " +
+                            "nie da się go dodać jako znajomego.",
+                    )
+                    return true
+                }
                 book.addUser(
                     User(
                         id = parsed.targetId!!,
@@ -222,6 +257,60 @@ private class Demo {
                 book.setDogFlag(parsed.targetId!!, false)
                 val user = book.get(parsed.targetId)!!
                 println("Zdjęto flagę psów z ${user.id}.")
+            }
+            "consent_status" -> println(consent.statusText())
+            "consent_enable", "consent_disable" -> {
+                val argument = parsed.argument ?: "all"
+                if (argument.startsWith("invalid:")) {
+                    println(
+                        "Nieznany kanał zgody: ${argument.removePrefix("invalid:")}. " +
+                            "Kanały: kolejka, ponowna, telemetria, xcap, " +
+                            "sygnalizacja (bez kanału: wszystkie).",
+                    )
+                } else {
+                    val channel = BackgroundChannel.fromWire(argument)
+                    if (parsed.command == "consent_enable") {
+                        session.enableBackgroundConsent(channel)
+                        println("Zgoda na tło włączona świadomie przez właściciela.")
+                    } else {
+                        val cleared = session.disableBackgroundConsent(channel)
+                        println(
+                            "Zgoda na tło wyłączona. Kolejka myśli " +
+                                "wyczyszczona (${cleared.size}); nic nie " +
+                                "wznowi się po cichu.",
+                        )
+                    }
+                    println(consent.statusText())
+                }
+            }
+            "chatbot_status" -> println(chatbot.statusText())
+            "chatbot_enable" -> {
+                try {
+                    // Tylko lokalny właściciel w CLI; ostrzeżenie
+                    // o zewnętrznym dostawcy vs Ollama lokalnie.
+                    println(chatbot.enable())
+                    println(chatbot.statusText())
+                } catch (error: Exception) {
+                    println("Błąd chatbota: ${error.message}")
+                }
+            }
+            "chatbot_disable" -> {
+                chatbot.disable()
+                println(
+                    "Chatbot wyłączony. Historia rozmowy wyczyszczona; " +
+                        "bot nie pisze pierwszy.",
+                )
+            }
+            "chatbot_ask" -> {
+                try {
+                    // Jawna komenda właściciela = token zgody na
+                    // dokładnie tę treść do odbiorcy "chatbot".
+                    val token = chatbot.consentFor(parsed.text)
+                    val reply = chatbot.ask(parsed.text, token)
+                    println(reply.displayText())
+                } catch (error: Exception) {
+                    println("Błąd chatbota: ${error.message}")
+                }
             }
             "voice_channel" -> {
                 when (parsed.argument) {

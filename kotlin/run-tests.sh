@@ -7,8 +7,11 @@ cd "$(dirname "$0")"
 OUT="${TMPDIR:-/tmp}/komunikator-kotlin-test.jar"
 kotlinc src/main/kotlin/pl/armani/komunikator/core/AddressBook.kt \
     src/main/kotlin/pl/armani/komunikator/core/Call.kt \
+    src/main/kotlin/pl/armani/komunikator/core/Chatbot.kt \
+    src/main/kotlin/pl/armani/komunikator/core/ChatbotHttp.kt \
     src/main/kotlin/pl/armani/komunikator/core/Commands.kt \
     src/main/kotlin/pl/armani/komunikator/core/NetworkId.kt \
+    src/main/kotlin/pl/armani/komunikator/core/SenderConsent.kt \
     src/main/kotlin/pl/armani/komunikator/core/Session.kt \
     src/main/kotlin/pl/armani/komunikator/core/Telemetry.kt \
     src/main/kotlin/pl/armani/komunikator/core/Thought.kt \

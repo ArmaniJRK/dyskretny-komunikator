@@ -13,12 +13,15 @@ cargo test --offline
 cargo run --offline
 ```
 
-The demo CLI has an example book (Armani/Bakita) and stdin
+The demo CLI has an example book (Armani/Bakita; Armani is
+only an example local owner) and stdin
 commands: `ksiazka`, `zadzwon do bakita`, `odbierz`, `odrzuc`,
 `rozlacz`, `mysl <tekst>`, `powiedz <tekst>`,
 `wiadomosc <tekst>`, `kanal sluchawki|v2k`, `kanal wycisz|wlacz`,
 `dodaj adres <id> <ID>`, `dodaj telefon <id> <number>`,
-`id telefon <number>`, `koniec`.
+`id telefon <number>`, `zgoda wlacz|wylacz|status`,
+`chatbot wlacz|wylacz|status`, `chatbot <tekst>`,
+`wiadomosc do chatbota <tekst>`, `koniec`.
 
 ## User ID rule
 
@@ -82,6 +85,74 @@ friend+enabled and receiver acceptance still apply.
 | `phone` | E.164 phone — alternative ID only | `phone:+48600100200` |
 | `msisdn` | E.164 MSISDN — alternative ID only | `msisdn:+48600100200` |
 
+## Sender consent gate
+
+No outgoing transmission from the user without their consent
+(`src/sender_consent.rs`, a gate in the session before every
+send to the transport). An explicit command (`zadzwon`,
+`mysl`, `wiadomosc`, `powiedz`, `odbierz`, `odrzuc`,
+`rozlacz`) is consent for that one transmission and always
+passes; a thought from an explicit `mysl` command carries
+that one-shot consent in the queue, so speaking it after the
+receiver accepts completes the same transmission. Automatic
+/ background transmissions — draining the thought queue by a
+background mechanism (after time), resending, an automatic
+control reply, telemetry and XCAP — require a separate
+conscious enabling and are off by default. The local owner
+enables them with `zgoda wlacz` and disables them with
+`zgoda wylacz` (state: `zgoda status`); enabling alone sends
+nothing, disabling clears the thought queue and the stored
+resend, so nothing comes back silently after re-enabling.
+Telemetry and XCAP additionally have their own enabling (off
+by default / unconfigured), and their automatic export goes
+through the gate functions in `sender_consent.rs`.
+
+The owner/root is always local: every user is the "Armani"
+of their own system and only they manage their book and
+consent gate. There is no global administrator and nobody
+from outside has ROOT_PERMISSION in someone else's system;
+examples named Armani are only an example local user.
+
+## Chatbot (a bot, not a human)
+
+The chatbot (e.g. DeepSeek) is in the Rust core as an
+interface (`src/chatbot.rs`), a clearly labelled bot: the
+fixed id `chatbot` (reserved in the address book — it
+cannot be added as a contact or called) and the label
+"Chatbot (bot, nie człowiek)" on every reply, spoken in
+the system voice (`system_tts`), never the user's cloned
+voice. Off by default; only the local owner enables it
+(`chatbot wlacz`, state: `chatbot status`, off:
+`chatbot wylacz`). Conversation only at the user's
+initiative: `chatbot <tekst>` or
+`wiadomosc do chatbota <tekst>`; the bot never writes or
+calls first (there is no such API). A question requires an
+explicit sender-consent token for exactly that content to
+the recipient `chatbot` and passes the sender consent gate
+(in the CLI the explicit command creates the token);
+without a token nothing goes out. The backend receives
+only the question text and this bot's session history — no
+address book, location or other conversations. History
+lives only in the in-memory session and is cleared on
+disable/disconnect; the question limit is 1000 characters,
+like text messages.
+
+The backend is the `ChatbotBackend` trait with a
+deterministic fake backend for tests (`FakeChatbotBackend`;
+in the CLI explicitly via
+`COMMUNICATOR_CHATBOT_BACKEND=fake`). The real
+DeepSeek/OpenAI API needs HTTPS (TLS), which Rust's
+standard library does not have, and the port uses no
+crates.io dependencies — so Rust has no chatbot HTTP
+client: the real DeepSeek/OpenAI/Ollama API is in Python
+(`chatbot.py`), and here there is the interface, the rules
+and availability status. Env configuration
+(`DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, `OLLAMA_HOST`) is
+read only for status: only a key-presence flag is stored,
+never the key itself — it never reaches status, logs or
+`Debug`. Without a backend/key the chatbot is unavailable
+with a reason in `chatbot status`.
+
 ## Ported
 
 - Address book (`src/address_book.rs`): friend/enabled, disabled
@@ -112,17 +183,45 @@ friend+enabled and receiver acceptance still apply.
   headphones/speaker, channel choice, switching off/muting by the
   receiver at any time, fallback to headphones without a V2K
   backend, friend + acceptance + switch gate.
+- Sender consent gate (`src/sender_consent.rs`, a gate in
+  `src/session.rs` before every send to the transport): an
+  explicit command is consent for that one transmission,
+  automatic / background transmissions (thought queue after
+  time, resend, telemetry, XCAP) are off by default,
+  `zgoda wlacz/wylacz/status`, disabling clears the thought
+  queue with no silent resume (see "Sender consent gate"
+  above).
+- Chatbot (`src/chatbot.rs`): a clearly labelled bot (the
+  `chatbot` id reserved in the book, not a friend), off by
+  default, only the user's `ask` with a consent token for
+  exactly that content, never writes first, replies
+  labelled and in the system voice, history in the session
+  only; backend trait + fake for tests, the real
+  DeepSeek/OpenAI/Ollama API in Python (see "Chatbot"
+  above).
 - CLI commands (`src/commands.rs`, `src/main.rs`): equivalents
   of `zadzwon` (target: id, network address or phone number),
   `rozlacz`, `mysl`, `wiadomosc`, `ksiazka`, `kanal`,
-  `dodaj adres`, `dodaj telefon`, `id telefon`.
+  `dodaj adres`, `dodaj telefon`, `id telefon`,
+  `zgoda wlacz/wylacz/status`, `chatbot wlacz/wylacz/status`,
+  `chatbot <tekst>`, `wiadomosc do chatbota <tekst>`.
 - XCAP client (`src/xcap.rs`): resource-lists and pres-rules
   mapped to friend+enabled, in-memory transport, ETag/If-Match,
   off by default without configuration. Telemetry
   (`src/telemetry.rs`): the same attribute allowlist as Python,
   off by default, no network.
-- Tests (`tests/core.rs` 29 + `tests/parity.rs` 23, 52 total,
-  `cargo test --offline`): stranger rejected, no
+- Tests (`tests/core.rs` 29 + `tests/parity.rs` 23
+  + `tests/sender_consent.rs` 9 + `tests/chatbot.rs` 10,
+  71 total, `cargo test --offline`): the chatbot off by
+  default and not a friend, never writes first, replies
+  labelled in the system voice, unavailable with a reason
+  without a backend/key, a missing consent token blocks,
+  history cleared on disable, over-long text rejected; the
+  sender consent gate (automatic
+  without consent blocked, an explicit command passes,
+  disabling clears the queue with no silent resume,
+  telemetry/XCAP without enabling send nothing), stranger
+  rejected, no
   audio before acceptance, thought delivered after acceptance,
   V2K channel switched off by the receiver blocks, empty
   thought text rejected, an entry on MAC alone without a
@@ -155,9 +254,11 @@ work.
 | `voice_delivery.py` | `voice_delivery.rs` |
 | `xcap.py: XcapClient` | `xcap.rs: XcapClient` (in-memory transport; HTTP without crates not ported) |
 | `telemetry.py: Telemetry`, allowlist | `telemetry.rs: Telemetry`, allowlist |
+| no Python counterpart (new Rust module) | `sender_consent.rs: SenderConsentGate` (sender consent gate) |
+| `chatbot.py` (real DeepSeek/OpenAI/Ollama API) | `chatbot.rs: Chatbot/ChatbotBackend` (interface + fake; HTTP/TLS without crates not ported) |
 | `communicator.py: parse_thought_command` | `commands.rs` |
 | in-memory test transport | `transport.rs` |
-| `tests/test_*.py` | `tests/core.rs`, `tests/parity.rs` |
+| `tests/test_*.py` | `tests/core.rs`, `tests/parity.rs`, `tests/sender_consent.rs`, `tests/chatbot.rs` |
 
 ## Rust2py table (the reverse of Py2rust)
 
@@ -172,10 +273,12 @@ work.
 | `voice_delivery.rs` | `voice_delivery.py` |
 | `xcap.rs: XcapClient` | `xcap.py: XcapClient` |
 | `telemetry.rs: Telemetry` | `telemetry.py: Telemetry` |
+| `sender_consent.rs: SenderConsentGate` | no Python counterpart (to be ported) |
+| `chatbot.rs: Chatbot/ChatbotBackend` (interface + fake) | `chatbot.py` (real DeepSeek/OpenAI/Ollama API) |
 | `commands.rs` | `communicator.py: parse_thought_command` |
 | `transport.rs` | in-memory test transport |
 | `main.rs` / `lib.rs` | CLI / Python modules in the repo root |
-| `tests/core.rs`, `tests/parity.rs` | `tests/test_*.py` |
+| `tests/core.rs`, `tests/parity.rs`, `tests/sender_consent.rs`, `tests/chatbot.rs` | `tests/test_*.py` |
 
 Python is the reference implementation and has more than the
 Rust core: network cryptography, UDP/Tor/Redis transport, GUI,
@@ -201,8 +304,10 @@ transport on JVM, Rust does not port it without crates):
 | `voice_delivery.rs` | `VoiceDelivery.kt` |
 | `xcap.rs: XcapClient` | `Xcap.kt: XcapClient` (+ `XcapHttp.kt` on JVM) |
 | `telemetry.rs` | `Telemetry.kt` |
+| `sender_consent.rs` | no Kotlin counterpart (to be ported) |
+| `chatbot.rs` | no Kotlin counterpart (to be ported) |
 | `transport.rs` / `commands.rs` / `main.rs` | `Transport.kt` / `Commands.kt` / `Main.kt` |
-| `tests/core.rs`, `tests/parity.rs` | `test/CoreTest.kt` |
+| `tests/core.rs`, `tests/parity.rs`, `tests/sender_consent.rs`, `tests/chatbot.rs` | `test/CoreTest.kt` |
 
 ## Not ported (yet)
 
@@ -221,7 +326,11 @@ transport on JVM, Rust does not port it without crates):
   such (the radio ID types from the catalog are ported, not
   the console logic), the XCAP client's HTTP transport (the
   client with an in-memory transport is in `src/xcap.rs`; HTTP
-  without crates is not ported), the telemetry OTLP exporter
+  without crates is not ported), the real
+  DeepSeek/OpenAI/Ollama chatbot HTTP client (the interface
+  and fake are in `src/chatbot.rs`, the real API in Python
+  `chatbot.py`; HTTPS/TLS unavailable without crates), the
+  telemetry OTLP exporter
   (the allowlist core is in `src/telemetry.rs`), the Offline
   Protocol, Przypał (the separate `przypal/` directory in
   Python).

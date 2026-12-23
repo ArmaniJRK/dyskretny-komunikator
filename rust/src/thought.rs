@@ -179,10 +179,20 @@ struct QueuedThought {
     text: String,
     peer_id: String,
     deadline: f64,
+    /// Jednorazowa zgoda nadawcy z jawnej komendy `mysl`:
+    /// wypowiedzenie tej myśli po akceptacji odbiorcy jest
+    /// dokończeniem tej samej jawnej transmisji. Myśl
+    /// zgłoszona bez jawnej komendy (źródło w tle) ma tu
+    /// `false` i jej wysyłka z kolejki jest transmisją
+    /// automatyczną — wymaga `zgoda wlacz` (patrz
+    /// `sender_consent.rs`).
+    explicit_consent: bool,
 }
 
 /// Kolejka myśli przed akceptacją: limit i timeout, brak
 /// dostarczenia przed akceptacją, odmowa dla nie-znajomego.
+/// Każda myśl w kolejce pamięta, czy niesie jednorazową
+/// zgodę z jawnej komendy `mysl` (bramka zgody nadawcy).
 pub struct ThoughtQueue {
     queue: VecDeque<QueuedThought>,
     pub max_queue: usize,
@@ -212,6 +222,10 @@ impl ThoughtQueue {
         self.queue.len()
     }
 
+    /// Zgłoszenie myśli bez jawnej komendy użytkownika
+    /// (np. źródło w tle): myśl w kolejce nie niesie zgody
+    /// nadawcy, więc jej późniejsza wysyłka z kolejki jest
+    /// transmisją automatyczną i wymaga `zgoda wlacz`.
     pub fn submit<F>(
         &mut self,
         text: &str,
@@ -219,6 +233,58 @@ impl ThoughtQueue {
         can_connect: bool,
         audio_allowed: bool,
         now: f64,
+        deliver: &mut F,
+    ) -> Result<ThoughtDelivery, String>
+    where
+        F: FnMut(&str) -> &'static str,
+    {
+        self.submit_with_consent(
+            text,
+            peer_id,
+            can_connect,
+            audio_allowed,
+            now,
+            false,
+            deliver,
+        )
+    }
+
+    /// Zgłoszenie myśli z jawnej komendy `mysl`: komenda
+    /// jest zgodą nadawcy na tę jedną transmisję, więc myśl
+    /// w kolejce niesie jednorazową zgodę i po akceptacji
+    /// odbiorcy może zostać wypowiedziana także przy
+    /// wyłączonych transmisjach automatycznych.
+    pub fn submit_with_explicit_consent<F>(
+        &mut self,
+        text: &str,
+        peer_id: &str,
+        can_connect: bool,
+        audio_allowed: bool,
+        now: f64,
+        deliver: &mut F,
+    ) -> Result<ThoughtDelivery, String>
+    where
+        F: FnMut(&str) -> &'static str,
+    {
+        self.submit_with_consent(
+            text,
+            peer_id,
+            can_connect,
+            audio_allowed,
+            now,
+            true,
+            deliver,
+        )
+    }
+
+    fn submit_with_consent<F>(
+        &mut self,
+        text: &str,
+        peer_id: &str,
+        can_connect: bool,
+        audio_allowed: bool,
+        now: f64,
+        explicit_consent: bool,
         deliver: &mut F,
     ) -> Result<ThoughtDelivery, String>
     where
@@ -253,6 +319,7 @@ impl ThoughtQueue {
             text: cleaned.clone(),
             peer_id: peer_id.to_string(),
             deadline: now + self.timeout_seconds,
+            explicit_consent,
         });
         Ok(ThoughtDelivery {
             status: "queued",
@@ -264,6 +331,9 @@ impl ThoughtQueue {
     }
 
     /// Po akceptacji wypowiada kolejkę po kolei; przed nią nic.
+    /// To bezpośrednie wywołanie właściciela kolejki, bez
+    /// bramki zgody nadawcy — sesja używa
+    /// [`ThoughtQueue::flush_consented`].
     pub fn flush<F>(
         &mut self,
         audio_allowed: bool,
@@ -273,11 +343,44 @@ impl ThoughtQueue {
     where
         F: FnMut(&str) -> &'static str,
     {
+        self.flush_consented(audio_allowed, now, true, deliver)
+    }
+
+    /// Wypowiada kolejkę po kolei z bramką zgody nadawcy:
+    /// myśl z jednorazową zgodą jawnej komendy `mysl` idzie
+    /// zawsze (dokończenie jawnej transmisji po akceptacji),
+    /// myśl bez takiej zgody tylko, gdy lokalny właściciel
+    /// świadomie włączył transmisje automatyczne
+    /// (`automatic_enabled`, komenda `zgoda wlacz`). Bez
+    /// zgody kolejka zatrzymuje się na pierwszej myśli bez
+    /// zgody (kolejność FIFO, bez przeskakiwania) i nic
+    /// więcej nie jest wysyłane; przed akceptacją
+    /// (`audio_allowed == false`) nie idzie nic.
+    pub fn flush_consented<F>(
+        &mut self,
+        audio_allowed: bool,
+        now: f64,
+        automatic_enabled: bool,
+        deliver: &mut F,
+    ) -> Vec<ThoughtDelivery>
+    where
+        F: FnMut(&str) -> &'static str,
+    {
         let mut deliveries = self.expire(now);
         if !audio_allowed {
             return deliveries;
         }
-        while let Some(thought) = self.queue.pop_front() {
+        loop {
+            let consented = match self.queue.front() {
+                Some(thought) => {
+                    thought.explicit_consent || automatic_enabled
+                }
+                None => break,
+            };
+            if !consented {
+                break;
+            }
+            let thought = self.queue.pop_front().unwrap();
             let mode = deliver(&thought.text);
             deliveries.push(ThoughtDelivery {
                 status: "sent",

@@ -15,7 +15,10 @@ ZASADY PRYWATNOŚCI:
     wysyła. Nie ma żadnej synchronizacji w tle: lista kontaktów
     i reguły wychodzą na serwer tylko przy jawnym wywołaniu
     put_* przez użytkownika, i tylko na serwer przez niego
-    wskazany. Moduł nie używa telemetrii.
+    wskazany. Moduł nie używa telemetrii. Podpięta bramka zgody
+    nadawcy (sender_consent.py, kategoria xcap) dodatkowo wymaga
+    świadomego włączenia kategorii; zgoda wylacz blokuje każdy
+    GET/PUT bez wywołania transportu.
 
 Transport jest wstrzykiwany:
   - InMemoryXcapTransport: dict URL -> XML (testy/offline),
@@ -391,7 +394,11 @@ class XcapClient:
 
     def __init__(self, base_url: str | None = None,
                  user: str | None = None, transport=None,
-                 environ: dict | None = None):
+                 environ: dict | None = None,
+                 sender_consent=None):
+        # Bramka zgody nadawcy właściciela lokalnego (opcjonalna):
+        # z bramką kategoria xcap musi być świadomie włączona.
+        self._sender_consent = sender_consent
         environ = os.environ if environ is None else environ
         self.base_url = (base_url
                          or environ.get(ENV_XCAP_URL) or "").rstrip("/")
@@ -424,6 +431,14 @@ class XcapClient:
                 "XCAP wyłączony: podaj świadomie adres serwera "
                 f"({ENV_XCAP_URL}) i użytkownika XCAP "
                 f"({ENV_XCAP_USER}). Nic nie zostało wysłane.")
+        if self._sender_consent is not None:
+            from sender_consent import CATEGORY_XCAP
+            if not self._sender_consent.allows_automatic(
+                    CATEGORY_XCAP):
+                raise XcapDisabledError(
+                    "XCAP zablokowany przez bramkę zgody nadawcy: "
+                    "kategoria xcap nie jest włączona (zgoda wlacz). "
+                    "Nic nie zostało wysłane.")
 
     def get_document(self, application: str) -> str | None:
         """GET dokumentu; None, gdy serwer zwraca 404."""

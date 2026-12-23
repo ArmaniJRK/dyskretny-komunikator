@@ -3,7 +3,15 @@
 //
 // Reguły bez zmian: połączenie tylko ze znajomym z książki adresowej
 // (friend+enabled, domyślnie każdy disabled), audio dopiero po
-// akceptacji odbiorcy. Podstawowe ID to adres sieciowy (MAC/IP/
+// akceptacji odbiorcy. Właściciel/root jest zawsze lokalny: każdy
+// użytkownik u siebie jest „Armanim” (owner/root własnego systemu),
+// brak globalnego administratora i nikt z zewnątrz nie ma
+// ROOT_PERMISSION w cudzym systemie. Bramka zgody nadawcy
+// (sender-consent.js): jawna komenda zadzwon/mysl/wiadomosc to
+// zgoda na tę jedną transmisję, automatyczne/w tle (kolejka myśli,
+// ponowna wysyłka, telemetria, XCAP) wymagają osobnego włączenia
+// (zgoda wlacz), domyślnie wyłączone, wyłączenie czyści kolejkę
+// myśli bez cichego wznowienia. Podstawowe ID to adres sieciowy (MAC/IP/
 // pager/satelitarne/IoT/...), numer telefonu to tylko opcjonalne
 // alternatywne ID. Telemetria opcjonalna, domyślnie wyłączona,
 // z białą listą atrybutów (bez treści, nazw, IP i ID).
@@ -11,6 +19,13 @@
 // słuchawki/V2K; odbiorca może kanał wyłączyć w każdej chwili.
 // Prototyp nie czyta myśli i nie zawiera nadajnika V2K — to
 // interfejsy pod przyszłe backendy (patrz README.md).
+// Chatbot (chatbot.js) to wyraźnie oznaczony bot, nie człowiek
+// i nie znajomy: domyślnie wyłączony, włącza go tylko lokalny
+// właściciel, odpowiada tylko na jawną komendę użytkownika
+// z tokenem zgody na dokładnie tę treść, bez dostępu do książki,
+// lokalizacji i innych rozmów; backend DeepSeek (klucz tylko
+// z DEEPSEEK_API_KEY) albo lokalna Ollama, odpowiedź głosem
+// systemowym, nigdy sklonowanym.
 
 export {
   ALTERNATIVE_ID_TYPES,
@@ -47,10 +62,30 @@ export {
   RESERVED_USER_IDS,
   Relation,
   USER_ALL,
+  USER_CHATBOT,
   USER_NOONE,
   User,
   relationLabelPl,
 } from './address-book.js';
+export {
+  CHATBOT_ID,
+  CHATBOT_LABEL,
+  CHATBOT_SYSTEM_PROMPT,
+  CHATBOT_VOICE,
+  Chatbot,
+  DEEPSEEK_DEFAULT_ENDPOINT,
+  DEEPSEEK_DEFAULT_MODEL,
+  FakeChatbotBackend,
+  MAX_CHATBOT_CHARS,
+  MAX_CHATBOT_HISTORY_MESSAGES,
+  OLLAMA_DEFAULT_ENDPOINT,
+  OLLAMA_DEFAULT_MODEL,
+  OllamaChatbotBackend,
+  OpenAICompatibleChatbotBackend,
+  DeepSeekChatbotBackend,
+  UnavailableChatbotBackend,
+  createChatbotBackendFromEnv,
+} from './chatbot.js';
 export { CallManager, CallState } from './call.js';
 export { InMemoryTransport } from './transport.js';
 export {
@@ -76,6 +111,12 @@ export {
   TypedThoughtSource,
   validateThoughtText,
 } from './thought.js';
+export {
+  AUTOMATIC_KINDS,
+  EXPLICIT_KINDS,
+  SenderConsent,
+  normalizeConsentKind,
+} from './sender-consent.js';
 export { MAX_TEXT_MESSAGE_CHARS, Session } from './session.js';
 export { helpText, normalizeCommandWord, parseCommand } from './commands.js';
 export {

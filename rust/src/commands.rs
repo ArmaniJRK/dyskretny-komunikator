@@ -1,6 +1,13 @@
 //! Komendy tekstowe odpowiedniki Pythona: ksiazka, zadzwon,
 //! odbierz, odrzuc, rozlacz, powiedz, mysl, wiadomosc, kanal,
-//! dodaj adres, dodaj telefon, id telefon.
+//! dodaj adres, dodaj telefon, id telefon, zgoda
+//! wlacz/wylacz/status (bramka zgody nadawcy na transmisje
+//! automatyczne lokalnego właściciela; jawna komenda jest
+//! zgodą na tę jedną transmisję) oraz chatbot
+//! wlacz/wylacz/status i pytanie do chatbota (bota, nie
+//! człowieka): `chatbot <tekst>` albo `wiadomosc do
+//! chatbota <tekst>` — jawna komenda tworzy token zgody na
+//! dokładnie tę treść do odbiorcy "chatbot".
 //!
 //! Reguła ID: podstawowe ID to adres sieciowy (MAC/IP/pager),
 //! telefon to opcjonalne ID alternatywne. `zadzwon` przyjmuje
@@ -31,6 +38,19 @@ pub enum Command {
     AddPhone { target_id: String, phone: String },
     /// `id telefon <numer>`: własny opcjonalny numer telefonu.
     SetSelfPhone { phone: String },
+    /// `zgoda wlacz|wylacz|status` (gołe `zgoda` = status):
+    /// bramka zgody nadawcy na transmisje automatyczne / w tle
+    /// lokalnego właściciela. Argument znormalizowany:
+    /// `wlacz`, `wylacz`, `status` albo inny (błąd użycia).
+    SenderConsent { argument: String },
+    /// `chatbot wlacz|wylacz|status` (gołe `chatbot` =
+    /// status): chatbot to bot, nie człowiek ani znajomy;
+    /// domyślnie wyłączony, włącza lokalny właściciel.
+    ChatbotControl { argument: String },
+    /// `chatbot <tekst>` albo `wiadomosc do chatbota
+    /// <tekst>`: jawne pytanie użytkownika do bota; komenda
+    /// jest zgodą (tokenem) na dokładnie tę treść.
+    ChatbotAsk { text: String },
     Quit,
     Unknown(String),
 }
@@ -107,6 +127,39 @@ pub fn parse_command(text: &str) -> Command {
             phone: tokens[2..].join(" "),
         };
     }
+    // Pytanie do chatbota (bota) przed zwykłą wiadomością do
+    // znajomego: "wiadomosc do chatbota <tekst>".
+    if normalized.len() >= 4
+        && normalized[0] == "wiadomosc"
+        && normalized[1] == "do"
+        && (normalized[2] == "chatbota" || normalized[2] == "chatbot")
+    {
+        return Command::ChatbotAsk {
+            text: tokens[3..].join(" "),
+        };
+    }
+    if normalized[0] == "chatbot" {
+        // "chatbot wlacz|wylacz|status" steruje botem, każdy
+        // inny tekst po "chatbot" to pytanie użytkownika
+        // (bot nigdy nie pisze pierwszy).
+        if normalized.len() == 1 {
+            return Command::ChatbotControl {
+                argument: "status".to_string(),
+            };
+        }
+        if normalized.len() == 2
+            && matches!(
+                normalized[1].as_str(),
+                "wlacz" | "wylacz" | "status" | "on" | "off"
+                    | "enable" | "disable"
+            )
+        {
+            return Command::ChatbotControl {
+                argument: normalized[1].clone(),
+            };
+        }
+        return Command::ChatbotAsk { text: rest };
+    }
     match normalized[0].as_str() {
         "ksiazka" => Command::Book,
         "wyjdz" => Command::ExitBook,
@@ -127,6 +180,13 @@ pub fn parse_command(text: &str) -> Command {
                 argument: normalized[1].clone(),
             }
         }
+        "zgoda" | "consent" => Command::SenderConsent {
+            argument: if normalized.len() >= 2 {
+                normalized[1].clone()
+            } else {
+                "status".to_string()
+            },
+        },
         "zadzwon" | "polacz" | "polacz2user" | "dzwon" => {
             // "zadzwon do bakita", "zadzwon do 02:00:00:00:00:02",
             // "zadzwon do +48 600 100 200", "polacz pager:1234567"
@@ -163,5 +223,18 @@ pub fn help_text() -> &'static str {
      \x20 wiadomosc <tekst>       wiadomość tekstowa do znajomego\n\
      \x20 kanal sluchawki|v2k     kanał głosu odbiorcy\n\
      \x20 kanal wycisz|wlacz      wyłącz/włącz kanał głosu\n\
+     \x20 zgoda wlacz             włącz transmisje automatyczne\n\
+     \x20                         (kolejka myśli w tle, ponowna\n\
+     \x20                         wysyłka, telemetria, XCAP)\n\
+     \x20 zgoda wylacz            wyłącz je i wyczyść kolejkę myśli\n\
+     \x20 zgoda status            stan bramki zgody nadawcy\n\
+     \x20 chatbot wlacz           włącz chatbota (bot, nie człowiek;\n\
+     \x20                         domyślnie wyłączony)\n\
+     \x20 chatbot wylacz          wyłącz chatbota i wyczyść historię\n\
+     \x20 chatbot status          stan chatbota i backendu\n\
+     \x20 chatbot <tekst>         pytanie do chatbota (tylko z Twojej\n\
+     \x20                         inicjatywy; bot nie pisze pierwszy)\n\
+     \x20 wiadomosc do chatbota <tekst>\n\
+     \x20                         to samo pytanie do chatbota\n\
      \x20 koniec                  wyjście"
 }

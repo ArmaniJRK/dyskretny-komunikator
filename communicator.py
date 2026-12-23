@@ -31,6 +31,37 @@ Tor audio:
     UDP -> kontrola książki adresowej -> AES-256-GCM -> jitter buffer
         -> słuchawka
 
+REGUŁA WŁAŚCICIELA LOKALNEGO:
+    Właściciel/root jest zawsze lokalny: każdy użytkownik u siebie
+    jest tym "Armanim", czyli ma prawdziwe ROOT_PERMISSION tylko we
+    własnym systemie i zarządza tylko własną książką, zgodami
+    i transmisjami. Nie ma globalnego Armaniego nad innymi; wpis
+    innego użytkownika w cudzej książce nie ma żadnej władzy nad
+    cudzym systemem, a administracji się nie przekazuje.
+
+REGUŁA ZGODY NADAWCY:
+    Żadna transmisja wychodząca bez zgody właściciela lokalnego
+    systemu (sender_consent.py). Jawna komenda (zadzwon, mysl,
+    powiedz, wiadomosc) to zgoda na tę jedną transmisję.
+    Automatyczne/w tle (ponowna wysyłka, kolejna osoba z polacz all,
+    prezencja, telemetria, XCAP, lokalizacja, myśli ze źródła
+    w tle, Mindshare) wymaga osobnego świadomego włączenia
+    (zgoda wlacz), domyślnie wyłączone; zgoda wylacz natychmiast
+    zatrzymuje wysyłki w tle i czyści kolejkę myśli.
+
+REGUŁA CHATBOTA:
+    Chatbot (np. DeepSeek, inny endpoint zgodny z OpenAI albo
+    lokalny Ollama) to osobny kontakt-bot w książce, nie człowiek
+    i nie znajomy: relation="bot", domyślnie wyłączony, włącza go
+    tylko właściciel lokalny (chatbot wlacz), rozmowa tylko jego
+    komendą (wiadomosc/mysl do chatbota <tekst>). Bot nigdy nie
+    dzwoni ani nie pisze pierwszy, nie ma dostępu do książki,
+    lokalizacji ani innych rozmów, a odpowiedź jest oznaczona
+    jako chatbot i idzie głosem systemowym, nie sklonowanym
+    głosem użytkownika. Treść wysłana do zewnętrznego API idzie
+    do jego dostawcy; Ollama lokalnie zostaje na urządzeniu.
+    Klucz API tylko ze zmiennej środowiskowej, nigdy w repo.
+
 REGUŁA ID UŻYTKOWNIKA:
     Podstawowe ID użytkownika to adres sieciowy (MAC/IP/pager itd.),
     jak pager bez numeru telefonu: np. pager:1234567 (CAP code
@@ -89,8 +120,25 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
+from chatbot import (
+    CHATBOT_DISPLAY_NAME,
+    CHATBOT_ID,
+    CHATBOT_LABEL,
+    ChatbotError,
+    ChatbotSession,
+)
 from opus_codec import OpusCodec
 from piper_tts import PiperError, PiperTTS
+from sender_consent import (
+    CATEGORY_CALL_QUEUE,
+    CATEGORY_CLOUD_STT,
+    CATEGORY_PRESENCE,
+    CATEGORY_RETRANSMISSION,
+    CATEGORY_TELEMETRY,
+    CATEGORY_THOUGHT_SOURCE,
+    ConsentDenied,
+    SenderConsentGate,
+)
 from telemetry import Telemetry, configure_telemetry, get_telemetry
 from telemetry import length_bucket as telemetry_length_bucket
 from voice_delivery import (
@@ -133,17 +181,22 @@ from voice_profiles import (
 
 MAGIC = b"V2K1"          # rozpoznawanie naszych pakietów UDP
 VERSION = 4              # v4: nagłówek zawiera unikalny adres sieciowy nadawcy
-# Armani ma prawdziwe uprawnienia ROOT. Każdy inny użytkownik jest rootem
-# tylko we własnym systemie, dlatego jego uprawnienie nazywa się FAKEROOT:
-# działa wyłącznie u właściciela książki i nie daje żadnej władzy nad
-# systemem innego użytkownika.
-ROOT_USER_ID = "armani"
+# Właściciel/root jest zawsze lokalny: każdy użytkownik u siebie
+# jest tym "Armanim" i ma prawdziwe ROOT_PERMISSION tylko we
+# własnym systemie (self_user własnej książki). Nie ma globalnego
+# roota nad innymi: wpis innego użytkownika w cudzej książce nie
+# niesie żadnej władzy nad cudzym systemem.
 ROOT_PERMISSION = "ROOT_PERMISSION"
+# Historyczna nazwa uprawnień właściciela lokalnego ze starszych
+# książek; przy wczytaniu mapowana na ROOT_PERMISSION właściciela
+# lokalnego. W cudzej książce nie daje żadnej władzy.
 FAKEROOT_PERMISSION = "FAKEROOT_PERMISSION"
 WRITE_EXTERNAL_STORAGE = "WRITE_EXTERNAL_STORAGE"
 KNOWN_PERMISSIONS = {ROOT_PERMISSION, FAKEROOT_PERMISSION,
                      WRITE_EXTERNAL_STORAGE}
-LEGACY_PERMISSIONS: dict[str, str] = {}
+LEGACY_PERMISSIONS: dict[str, str] = {
+    FAKEROOT_PERMISSION: ROOT_PERMISSION,
+}
 NETWORK_ID_BYTES = 45    # najdłuższa tekstowa postać adresu IPv6
 KIND_AUDIO = 0
 KIND_CONTROL = 1
@@ -174,7 +227,7 @@ USER_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,15}$")
 # komendy "polacz all" i "polacz noone".
 USER_ALL = "all"      # wszyscy
 USER_NOONE = "noone"  # nikt
-RESERVED_USER_IDS = frozenset({USER_ALL, USER_NOONE})
+RESERVED_USER_IDS = frozenset({USER_ALL, USER_NOONE, CHATBOT_ID})
 
 # magic | wersja | rodzaj | nadawca | adres sieciowy | sesja | numer | czas
 # | długość payloadu
@@ -305,6 +358,20 @@ def command_help_text() -> str:
                  "(domyślnie słuchawki)")
     lines.append("  kanal wycisz|wlacz        wyłącz/włącz kanał głosu "
                  "w każdej chwili")
+    lines.append("  zgoda wlacz|wylacz        zgoda nadawcy na "
+                 "transmisje automatyczne/w tle")
+    lines.append("                            (domyślnie wyłączone; "
+                 "wylacz czyści kolejkę myśli;")
+    lines.append("                            też: transmisja "
+                 "wlacz|wylacz, zgoda status)")
+    lines.append("  chatbot wlacz|wylacz      chatbot (bot, nie człowiek, "
+                 "nie znajomy): domyślnie")
+    lines.append("                            wyłączony, bot nie pisze "
+                 "pierwszy; chatbot status")
+    lines.append("  wiadomosc do chatbota <tekst>  rozmowa z botem "
+                 "(też: mysl do chatbota,")
+    lines.append("                            chatbot <tekst>, zadzwon "
+                 "do chatbota = włącz i pisz)")
     lines.append("  wiadomosc <tekst>         wiadomość tekstowa do "
                  "wybranego znajomego (też: napisz <tekst>,")
     lines.append("                            wiadomosc do <znajomy> <tekst>)")
@@ -368,6 +435,37 @@ def parse_thought_command(text: str, users=()) -> ParsedCommand | None:
             or normalized == ["nagrajprobkeglosu"]:
         return ParsedCommand("record_voice_sample")
 
+    if normalized[0] == "chatbot":
+        # Chatbot: osobny kontakt-bot, nie człowiek i nie znajomy.
+        # chatbot wlacz|wylacz|status albo chatbot <tekst>.
+        if len(normalized) == 1:
+            return ParsedCommand("chatbot", argument="status")
+        choice = normalized[1]
+        if choice in ("wlacz", "on", "enable", "tak"):
+            return ParsedCommand("chatbot", argument="on")
+        if choice in ("wylacz", "off", "disable", "nie", "stop"):
+            return ParsedCommand("chatbot", argument="off")
+        if choice in ("status", "stan"):
+            return ParsedCommand("chatbot", argument="status")
+        message = " ".join(tokens[1:]).strip()
+        return (ParsedCommand("chatbot_ask", text=message)
+                if message else None)
+
+    if normalized[:3] in (["wiadomosc", "do", "chatbota"],
+                          ["napisz", "do", "chatbota"],
+                          ["mysl", "do", "chatbota"],
+                          ["thought", "to", "chatbot"]):
+        message = " ".join(tokens[3:]).strip()
+        return (ParsedCommand("chatbot_ask", text=message)
+                if message else None)
+
+    if normalized[:3] in (["zadzwon", "do", "chatbota"],
+                          ["polacz", "z", "chatbotem"],
+                          ["dzwon", "do", "chatbota"]):
+        # "Połączenie" z botem to włączenie go przez właściciela;
+        # bot nie dzwoni pierwszy i nie jest znajomym z książki.
+        return ParsedCommand("chatbot", argument="on")
+
     if normalized[0] == "powiedz":
         message = " ".join(tokens[1:]).strip()
         return ParsedCommand("say", text=message) if message else None
@@ -387,6 +485,21 @@ def parse_thought_command(text: str, users=()) -> ParsedCommand | None:
         if choice in ("wlacz", "unmute", "on"):
             return ParsedCommand("voice_channel", argument="unmute")
         return ParsedCommand("voice_channel", argument=choice)
+
+    if normalized[0] in ("zgoda", "transmisja", "consent"):
+        # Bramka zgody nadawcy właściciela lokalnego systemu:
+        # zgoda wlacz/wylacz/status (też transmisja wlacz/wylacz).
+        # Dostępna zawsze, także poza książką i w GUI.
+        if len(normalized) == 1:
+            return ParsedCommand("sender_consent", argument="status")
+        choice = normalized[1]
+        if choice in ("wlacz", "on", "enable", "tak"):
+            return ParsedCommand("sender_consent", argument="on")
+        if choice in ("wylacz", "off", "disable", "nie", "stop"):
+            return ParsedCommand("sender_consent", argument="off")
+        if choice in ("status", "stan"):
+            return ParsedCommand("sender_consent", argument="status")
+        return None
 
     if normalized[:2] == ["id", "telefon"]:
         # Własny numer jako opcjonalne alternatywne ID; dostępne
@@ -1137,6 +1250,7 @@ class Relation(str, Enum):
     ACQUAINTANCE = "acquaintance"  # znany kontakt: połączenie zabronione
     BLOCKED = "blocked"            # zablokowany: połączenie zabronione
     SELF = "self"                  # właściciel książki adresowej
+    BOT = "bot"                    # chatbot: bot, nie człowiek/znajomy
 
     @property
     def label_pl(self) -> str:
@@ -1145,6 +1259,7 @@ class Relation(str, Enum):
             Relation.ACQUAINTANCE: "kontakt (nie znajomy)",
             Relation.BLOCKED: "zablokowany",
             Relation.SELF: "ja",
+            Relation.BOT: "chatbot (bot, nie człowiek)",
         }[self]
 
 
@@ -1175,11 +1290,15 @@ class UserProfile:
         phone:          opcjonalny numer telefonu (E.164) jako
                         alternatywne ID; nigdy wymagany i nigdy nie
                         zastępuje adresu sieciowego,
-        permissions:    uprawnienia; Armani ma ROOT_PERMISSION +
-                        WRITE_EXTERNAL_STORAGE. Każdy inny użytkownik ma
-                        FAKEROOT_PERMISSION + WRITE_EXTERNAL_STORAGE tylko
-                        we własnym systemie i nie może ingerować
-                        w system innych użytkowników,
+        permissions:    uprawnienia właściciela lokalnego systemu:
+                        self_user własnej książki ma ROOT_PERMISSION +
+                        WRITE_EXTERNAL_STORAGE tylko u siebie (każdy
+                        użytkownik jest u siebie tym "Armanim").
+                        Wpis innego użytkownika w cudzej książce nie
+                        ma żadnej władzy nad cudzym systemem;
+                        FAKEROOT_PERMISSION to historyczna nazwa
+                        uprawnień właściciela lokalnego, mapowana
+                        na ROOT_PERMISSION przy wczytaniu,
         dog_flag:       flaga psów Przypała: właściciel książki może
                         oznaczyć dowolnego użytkownika w swojej książce
                         (niezależnie od relacji); gdy oznaczony zbliży
@@ -1262,36 +1381,48 @@ class UserProfile:
 
     @property
     def has_root_permissions(self) -> bool:
-        """Prawdziwy root: tylko Armani (ROOT + WRITE_EXTERNAL_STORAGE)."""
-        return (self.id == ROOT_USER_ID
+        """Prawdziwy root właściciela lokalnego systemu.
+
+        Tylko self_user własnej książki (relation=self) z
+        ROOT_PERMISSION + WRITE_EXTERNAL_STORAGE, i tylko u siebie:
+        każdy użytkownik jest u siebie tym "Armanim", nie ma
+        globalnego roota nad innymi. Wpis innego użytkownika
+        (friend/acquaintance/blocked) z ROOT_PERMISSION w cudzej
+        książce nie daje żadnej władzy nad cudzym systemem.
+        """
+        return (self.relation is Relation.SELF
                 and self.has_permission(ROOT_PERMISSION)
                 and self.has_permission(WRITE_EXTERNAL_STORAGE))
 
     @property
     def has_fakeroot_permissions(self) -> bool:
-        """Fakeroot we własnym systemie: FAKEROOT + WRITE_EXTERNAL_STORAGE.
+        """Historyczna nazwa uprawnień właściciela lokalnego.
 
-        Dotyczy każdego użytkownika poza Armanim, który ma prawdziwy root.
-        Działa tylko u właściciela danej książki/systemu. W cudzej książce
-        wpis użytkownika nie niesie fakeroota i nie daje mu żadnej władzy
-        nad cudzym systemem.
+        FAKEROOT_PERMISSION ze starszych książek jest mapowane na
+        ROOT_PERMISSION przy wczytaniu profilu, więc to jest alias
+        has_root_permissions właściciela lokalnego systemu, a nie
+        osobny, słabszy root dla "innych" użytkowników.
         """
-        return (self.has_permission(FAKEROOT_PERMISSION)
-                and self.has_permission(WRITE_EXTERNAL_STORAGE))
+        return self.has_root_permissions
 
     @property
     def has_owner_permissions(self) -> bool:
-        """Uprawnienia właściciela własnego systemu: root Armaniego
-        albo fakeroot każdego innego użytkownika."""
-        return self.has_root_permissions or self.has_fakeroot_permissions
+        """Uprawnienia właściciela lokalnego systemu (root u siebie)."""
+        return self.has_root_permissions
 
     # stara nazwa, zgodność wsteczna
     has_admin_permissions = has_owner_permissions
 
     @property
+    def is_bot(self) -> bool:
+        """Chatbot: osobny kontakt-bot, nie człowiek i nie znajomy."""
+        return self.relation is Relation.BOT or self.id == CHATBOT_ID
+
+    @property
     def can_connect(self) -> bool:
-        """Jedyna reguła dostępu: aktywny znajomy."""
-        return self.relation is Relation.FRIEND and self.enabled
+        """Jedyna reguła dostępu: aktywny znajomy. Bot nigdy."""
+        return (self.relation is Relation.FRIEND and self.enabled
+                and not self.is_bot)
 
     def endpoint(self) -> tuple[str, int]:
         if not self.address:
@@ -1529,49 +1660,55 @@ class AddressBook:
     """
     Książka adresowa: właściciel (`self_user`) i pozostali użytkownicy.
 
-    Każdy użytkownik swobodnie zarządza adresami w swoim systemie.
-    Administrator jest tylko jeden (`admin_id`) i nie ma dużo większych
-    praw niż reszta. Obcy użytkownik nie może ingerować w ustawienia
-    książki ani systemu innego użytkownika: protokół nie ma żadnych
-    zdalnych komend administracyjnych.
+    Każdy użytkownik swobodnie zarządza adresami, zgodami
+    i transmisjami w swoim systemie. Właściciel/root jest zawsze
+    lokalny: self_user tej książki ma ROOT_PERMISSION tylko
+    u siebie (`admin_id` to historyczna nazwa pola właściciela
+    lokalnego), nie ma globalnego administratora nad innymi.
+    Obcy użytkownik nie może ingerować w ustawienia książki ani
+    systemu innego użytkownika: protokół nie ma żadnych zdalnych
+    komend administracyjnych, a administracji się nie przekazuje.
 
     Format pliku JSON pokazuje address_book.example.json.
     """
 
     self_user: UserProfile
     users: dict[str, UserProfile]
-    admin_id: str | None = None  # właściciel (fakeroot) tego systemu
+    # Historyczna nazwa pola: właściciel lokalny (root) tego systemu.
+    admin_id: str | None = None
 
     def __post_init__(self) -> None:
         if self.admin_id is None:
             object.__setattr__(self, "admin_id", self.self_user.id)
-        self._validate_single_admin()
+        self._validate_local_owner()
 
-    def _validate_single_admin(self) -> None:
-        # Właściciel książki rządzi własnym systemem: Armani ma prawdziwy
-        # root, każdy inny użytkownik fakeroot tylko u siebie.
-        owner_permission = (ROOT_PERMISSION
-                            if self.self_user.id == ROOT_USER_ID
-                            else FAKEROOT_PERMISSION)
-        if (not self.self_user.has_owner_permissions
-                or (self.self_user.id == ROOT_USER_ID
-                    and not self.self_user.has_root_permissions)):
+    def _validate_local_owner(self) -> None:
+        # Właściciel lokalny rządzi tylko własnym systemem: self_user
+        # ma prawdziwe ROOT_PERMISSION u siebie, kimkolwiek jest
+        # (każdy użytkownik jest u siebie tym "Armanim"). Starszy
+        # wpis FAKEROOT_PERMISSION jest już zmapowany na ROOT.
+        if not self.self_user.has_root_permissions:
             object.__setattr__(self, "self_user", dataclass_replace(
                 self.self_user,
-                permissions=(owner_permission, WRITE_EXTERNAL_STORAGE)))
+                relation=Relation.SELF,
+                permissions=(ROOT_PERMISSION, WRITE_EXTERNAL_STORAGE)))
         object.__setattr__(self, "admin_id", self.self_user.id)
-        # Wpis innego użytkownika w tej książce nie może nieść roota ani
-        # fakeroota: każdy rządzi tylko własnym systemem i nie ingeruje
-        # w system innych użytkowników.
+        # Wpis innego użytkownika w tej książce nie może nieść roota:
+        # każdy rządzi tylko własnym systemem i nie ingeruje w system
+        # innych użytkowników. Cudzy wpis z ROOT_PERMISSION nie daje
+        # żadnej władzy nad tym systemem.
         for user in self.users.values():
             for permission in (ROOT_PERMISSION, FAKEROOT_PERMISSION):
                 if user.has_permission(permission):
                     raise ValueError(
                         f"Użytkownik '{user.id}' ma {permission} "
-                        "w cudzej książce. Armani ma root, każdy inny "
-                        "użytkownik jest fakerootem tylko we własnym "
-                        "systemie i nikt nie może ingerować w system "
-                        "innych użytkowników.")
+                        "w cudzej książce. Root jest zawsze lokalny: "
+                        "właściciel tego systemu ma ROOT_PERMISSION "
+                        "tylko u siebie, a wpis innego użytkownika "
+                        "nie daje żadnej władzy nad cudzym systemem.")
+
+    # Historyczna nazwa walidacji właściciela lokalnego.
+    _validate_single_admin = _validate_local_owner
 
     @property
     def is_self_admin(self) -> bool:
@@ -1633,14 +1770,16 @@ class AddressBook:
     def set_admin(self, user_id: str) -> UserProfile:
         """Nie ma przekazywania administracji.
 
-        Armani ma root, każdy inny użytkownik jest fakerootem tylko
-        we własnym systemie, więc nikt nie może ingerować w system
-        innego użytkownika ani przekazać mu swoich uprawnień.
+        Root jest zawsze lokalny: właściciel tego systemu
+        (self_user) ma ROOT_PERMISSION tylko u siebie, każdy inny
+        użytkownik ma root tylko we własnym systemie, więc nikt nie
+        może ingerować w system innego użytkownika ani przekazać
+        mu swoich uprawnień. Nie ma globalnego administratora.
         """
         raise PermissionError(
-            "Armani ma root, każdy inny użytkownik jest fakerootem "
-            "tylko we własnym systemie; nie ma przekazywania "
-            "administracji.")
+            "Root jest zawsze lokalny: właściciel tego systemu ma "
+            "ROOT_PERMISSION tylko u siebie; nie ma przekazywania "
+            "administracji ani globalnego administratora.")
 
     @classmethod
     def load(cls, path: str | Path) -> "AddressBook":
@@ -1761,6 +1900,32 @@ class AddressBook:
         if text.lower() == USER_NOONE:
             return []
         return [self.require_friend(text)]
+
+    # -- chatbot: osobny kontakt-bot, nie znajomy ---------------------------
+
+    def chatbot_contact(self) -> UserProfile | None:
+        """Wpis chatbota w książce albo None, gdy jeszcze go nie ma."""
+        user = self.users.get(CHATBOT_ID)
+        return user if user is not None and user.is_bot else None
+
+    def set_chatbot_enabled(self, enabled: bool) -> UserProfile:
+        """Włącza/wyłącza kontakt-bot; robi to tylko właściciel lokalny.
+
+        Wpis jest tworzony przy pierwszym włączeniu jako
+        relation="bot", domyślnie wyłączony. Bot nie staje się
+        znajomym: can_connect dalej False, require_friend odrzuca.
+        """
+        existing = self.users.get(CHATBOT_ID)
+        if existing is not None and not existing.is_bot:
+            raise ValueError(
+                f"Id '{CHATBOT_ID}' jest zarezerwowane dla chatbota "
+                "(bot, nie człowiek); istniejący wpis nie jest botem.")
+        user = UserProfile(
+            id=CHATBOT_ID, display_name=CHATBOT_DISPLAY_NAME,
+            relation=Relation.BOT, enabled=bool(enabled),
+            source="chatbot")
+        self.users[CHATBOT_ID] = user
+        return user
 
     # -- swobodne dodawanie i usuwanie użytkowników -------------------------
 
@@ -1905,6 +2070,11 @@ class AddressBook:
                 "adresowej.")
         if relation is Relation.SELF:
             raise ValueError("Kontakt nie może mieć relation='self'.")
+        if user.is_bot or relation is Relation.BOT:
+            raise ValueError(
+                "Chatbot jest osobnym kontaktem-botem, nie człowiekiem "
+                "ani znajomym: relacji bota nie zmienia się ręcznie, "
+                "włącza/wyłącza go właściciel komendą chatbot wlacz.")
         updated = dataclass_replace(user, relation=relation)
         self.users[user.id] = updated
         return updated
@@ -2597,12 +2767,33 @@ class Communicator:
                  v2k_backend=None,
                  tts: str | None = None,
                  piper_tts=None,
-                 telemetry: Telemetry | None = None) -> None:
+                 telemetry: Telemetry | None = None,
+                 sender_consent: SenderConsentGate | None = None,
+                 chatbot: ChatbotSession | None = None
+                 ) -> None:
         self.address_book = address_book
         self.address_book_path = address_book_path
         # Telemetria OpenTelemetry (telemetry.py): domyślnie
         # wyłączona, bez treści myśli/wiadomości i bez kontaktów.
         self.telemetry = telemetry or get_telemetry()
+        # Bramka zgody nadawcy właściciela lokalnego systemu
+        # (sender_consent.py): jawne komendy na jednorazowych
+        # tokenach, transmisje w tle domyślnie wyłączone.
+        # attach_sender_consent na końcu konstruktora dopina
+        # kategorie świadomie skonfigurowane (telemetria/Redis)
+        # i czyszczenie kolejek przy zgoda wylacz.
+        self.sender_consent = sender_consent or SenderConsentGate()
+        # Chatbot (chatbot.py): osobny kontakt-bot, nie człowiek
+        # i nie znajomy, domyślnie wyłączony. Stan włączenia żyje
+        # we wpisie relation="bot" w książce właściciela; backend
+        # z konfiguracji środowiska (DeepSeek/OpenAI/Ollama),
+        # klucz tylko ze zmiennej środowiskowej.
+        self.chatbot = chatbot or ChatbotSession.from_env()
+        _bot_contact = address_book.chatbot_contact()
+        if _bot_contact is not None and _bot_contact.enabled:
+            self.chatbot.enabled = True
+        self._ptt_consent_token = None
+        self._voice_consent_tokens: set = set()
         # Egzekwowanie reguły: bez wpisu "znajomy" nie ma połączenia.
         self.peer_user = address_book.require_friend(peer_user_id)
         self.peer = peer or self.peer_user.endpoint()
@@ -2764,6 +2955,172 @@ class Communicator:
             self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             self.sock.bind(("0.0.0.0", listen_port))
             self.sock.settimeout(0.5)
+        self.attach_sender_consent(self.sender_consent)
+
+    # -- bramka zgody nadawcy (właściciel lokalny) -------------------------
+
+    def attach_sender_consent(self, gate: SenderConsentGate) -> None:
+        """Podpina bramkę zgody nadawcy do tej sesji.
+
+        Świadoma konfiguracja przy starcie włącza swoją kategorię:
+        włączona telemetria (--telemetry) i sygnalizacja Redis
+        (--redis-url, prezencja) — bez konfiguracji kategorie są
+        wyłączone. Po jawnym zgoda wylacz nic nie włącza się samo
+        przy tworzeniu sesji. Wyłączenie zgody czyści kolejkę myśli,
+        kolejkę polacz all, kolejkę wysyłki audio i nadawanie PTT.
+        """
+        self.sender_consent = gate
+        if not gate.explicitly_disabled:
+            if self.telemetry.enabled:
+                gate.enable_category(CATEGORY_TELEMETRY)
+            if self.redis_signaling is not None:
+                gate.enable_category(CATEGORY_PRESENCE)
+            if self.asr_engine == "moses":
+                # --asr-engine moses: świadomy wybór hostowanego
+                # ASR; zgoda wylacz zatrzymuje wysyłkę audio.
+                gate.enable_category(CATEGORY_CLOUD_STT)
+        attach = getattr(self.telemetry, "attach_sender_consent", None)
+        if attach is not None:
+            attach(gate)
+        gate.on_disable(self._on_sender_consent_disabled)
+
+    def _on_sender_consent_disabled(self) -> None:
+        """zgoda wylacz: natychmiastowy stop, bez cichego wznowienia."""
+        self.transmitting.clear()
+        self._ptt_consent_token = None
+        self._voice_consent_tokens.clear()
+        self.call_queue = []
+        # Kolejka myśli: wyczyszczona, nie pójdzie po czasie ani po
+        # ponownym zgoda wlacz.
+        self._clear_thought_queue("zgoda nadawcy wyłączona")
+        # Historia rozmowy z chatbotem też znika: zgoda wylacz
+        # to natychmiastowy stop transmisji wychodzących.
+        self.chatbot.clear_history()
+        # Ramki audio czekające na wysyłkę też znikają.
+        while True:
+            try:
+                self._send_queue.get_nowait()
+            except queue.Empty:
+                break
+
+    def set_sender_consent(self, enabled: bool) -> dict:
+        """Komenda zgoda wlacz/wylacz właściciela lokalnego systemu."""
+        if enabled:
+            self.sender_consent.enable_automatic()
+            print("Zgoda nadawcy: transmisje automatyczne/w tle "
+                  "WŁĄCZONE (ponowna wysyłka, prezencja, telemetria, "
+                  "kolejka polacz all). Wyłączenie: zgoda wylacz.")
+        else:
+            self.sender_consent.disable()
+            print("Zgoda nadawcy: transmisje automatyczne/w tle "
+                  "WYŁĄCZONE. Kolejka myśli i wysyłki wyczyszczona, "
+                  "nadawanie zatrzymane. Jawna komenda dalej działa "
+                  "na tę jedną transmisję.")
+        return self.sender_consent.status()
+
+    def sender_consent_status(self) -> dict:
+        return self.sender_consent.status()
+
+    # -- chatbot: osobny kontakt-bot, nie znajomy -------------------------
+
+    def set_chatbot_enabled(self, enabled: bool) -> dict:
+        """chatbot wlacz/wylacz: tylko właściciel lokalny systemu.
+
+        Włączenie pokazuje ostrzeżenie o zewnętrznym dostawcy
+        (DeepSeek/API) albo notkę o lokalnym Ollama. Bot nie pisze
+        pierwszy; rozmowa tylko komendą użytkownika.
+        """
+        self.address_book.set_chatbot_enabled(enabled)
+        self._save_book()
+        if enabled:
+            print(self.chatbot.enable())
+            print("Pisz: wiadomosc do chatbota <tekst> albo "
+                  "chatbot <tekst>. Wyłączenie: chatbot wylacz.")
+        else:
+            self.chatbot.disable()
+            print(f"{CHATBOT_LABEL} wyłączony, historia rozmowy "
+                  "z botem wyczyszczona.")
+        return self.chatbot.status()
+
+    def chatbot_status(self) -> dict:
+        return self.chatbot.status()
+
+    def ask_chatbot(self, text: str):
+        """Jedna wiadomość do chatbota z jawnej komendy użytkownika.
+
+        Bramka zgody nadawcy: token na dokładnie tę treść do
+        odbiorcy "chatbot". Odpowiedź oznaczona jako chatbot,
+        głos systemowy, nigdy sklonowany głos użytkownika.
+        Telemetria bez treści i bez klucza API.
+        """
+        cleaned = (text or "").strip()
+        token = self.sender_consent.issue_explicit(
+            "chatbot", peer_id=CHATBOT_ID, payload=cleaned)
+        try:
+            reply = self.chatbot.ask(
+                cleaned, consent_gate=self.sender_consent,
+                consent_token=token)
+        except (ChatbotError, ConsentDenied, PermissionError,
+                ValueError) as exc:
+            self.sender_consent.revoke(token)
+            self.telemetry.record(
+                "chatbot.message", "error", source="chatbot",
+                length_bucket=telemetry_length_bucket(len(cleaned)))
+            print(exc)
+            return None
+        self.telemetry.record(
+            "chatbot.message", "ok", source="chatbot",
+            length_bucket=telemetry_length_bucket(len(cleaned)))
+        print(f"Ty (wiadomość do chatbota): {cleaned}")
+        print(reply.formatted())
+        return reply
+
+    def _chatbot_command(self, parsed: ParsedCommand) -> None:
+        if parsed.command == "chatbot_ask":
+            self.ask_chatbot(parsed.text or "")
+        elif parsed.argument == "on":
+            try:
+                self.set_chatbot_enabled(True)
+            except ValueError as exc:
+                print(exc)
+        elif parsed.argument == "off":
+            try:
+                self.set_chatbot_enabled(False)
+            except ValueError as exc:
+                print(exc)
+        else:
+            status = self.chatbot_status()
+            print(f"{CHATBOT_LABEL}: "
+                  + ("włączony" if status["enabled"] else "wyłączony")
+                  + (f", backend {status['provider']} "
+                     f"({status['model']})"
+                     if status["available"]
+                     else f", niedostępny: {status['reason']}")
+                  + ". Komendy: chatbot wlacz | chatbot wylacz | "
+                    "wiadomosc do chatbota <tekst>.")
+
+    def _sender_consent_command(self, parsed: ParsedCommand) -> None:
+        if parsed.argument == "on":
+            self.set_sender_consent(True)
+        elif parsed.argument == "off":
+            self.set_sender_consent(False)
+        else:
+            status = self.sender_consent_status()
+            print("Zgoda nadawcy: transmisje w tle "
+                  + ("WŁĄCZONE" if status["automatic_enabled"]
+                     else "wyłączone")
+                  + f", kategorie: {status['categories'] or 'brak'}"
+                  + (" (wyłączona komendą zgoda wylacz)"
+                     if status["explicitly_disabled"] else "")
+                  + ". Komendy: zgoda wlacz | zgoda wylacz.")
+
+    def _control_token(self, message_type: str, call_id: str,
+                       text: str | None = None, voice=False,
+                       msg_id: str | None = None):
+        """Token jawnej komendy na dokładnie ten komunikat kontrolny."""
+        return self.sender_consent.issue_explicit(
+            message_type, peer_id=self.peer_user.id,
+            payload=(message_type, call_id, text, voice, msg_id))
 
     def authorized_cipher(self, sender_id: str,
                           network_id: str | None = None
@@ -2837,7 +3194,38 @@ class Communicator:
     def _send_control(self, message_type: str, call_id: str,
                       text: str | None = None,
                       voice: bool = False,
-                      msg_id: str | None = None) -> None:
+                      msg_id: str | None = None,
+                      consent_token=None,
+                      automatic_category: str | None = None,
+                      protocol_response: bool = False) -> bool:
+        """Jedyne miejsce wysyłki komunikatów kontrolnych: bramka
+        zgody nadawcy egzekwowana przed wysyłką.
+
+        Transmisja przechodzi tylko jako: (a) jawna komenda na
+        jednorazowym tokenie związanym z dokładnie tym komunikatem
+        i odbiorcą, (b) transmisja automatyczna włączonej kategorii
+        (zgoda wlacz / świadoma konfiguracja), albo (c) minimalna
+        odpowiedź protokołu bez treści (ringing/busy/text_ack),
+        blokowana po zgoda wylacz. Inaczej: blokada, zwraca False.
+        """
+        gate = self.sender_consent
+        if consent_token is not None:
+            allowed = gate.authorize_explicit(
+                consent_token, message_type,
+                peer_id=self.peer_user.id,
+                payload=(message_type, call_id, text, voice, msg_id))
+        elif automatic_category is not None:
+            allowed = gate.allows_automatic(automatic_category)
+        elif protocol_response:
+            allowed = gate.allows_protocol_response()
+        else:
+            allowed = False
+        if not allowed:
+            print(f"\nTransmisja ({message_type}) zablokowana: brak "
+                  "zgody nadawcy. Jawna komenda daje zgodę na tę "
+                  "jedną transmisję, tło włącza zgoda wlacz.",
+                  file=sys.stderr)
+            return False
         message = {
             "type": message_type,
             "call_id": call_id,
@@ -2858,24 +3246,37 @@ class Communicator:
         try:
             self._send_packet(packet)
         except OSError as exc:
+            # Błąd sieci to nie blokada zgody: transmisja była
+            # dozwolona i podjęta, więc zwracamy True jak dotąd
+            # (historia wiadomości zostaje, status bez text_ack).
             print(f"\nBłąd wysyłania komunikatu: {exc}", file=sys.stderr)
+        return True
 
     def call_all_friends(self) -> None:
         """
-        Komenda "polacz all": dzwoni kolejno do wszystkich aktywnych
-        znajomych. Po odrzuceniu, zajętości, braku odpowiedzi albo
-        zakończeniu rozmowy przez drugą stronę program przechodzi
-        do następnego znajomego. Komenda rozlacz przerywa całą kolejkę.
+        Komenda "polacz all": dzwoni do pierwszego aktywnego
+        znajomego (jawna komenda = zgoda na tę jedną transmisję).
+        Przejście do kolejnych po odrzuceniu, zajętości, braku
+        odpowiedzi albo zakończeniu rozmowy to transmisja
+        automatyczna po czasie i wymaga zgoda wlacz; bez niej
+        kolejka jest czyszczona i nic nie dzwoni samo. Komenda
+        rozlacz i zgoda wylacz przerywają całą kolejkę.
         """
         friends = self.address_book.friends()
         if not friends:
             print("Wszyscy (all): brak aktywnych znajomych w książce "
                   "adresowej, nie ma do kogo dzwonić.")
             return
-        self.call_queue = [user.id for user in friends]
+        self.call_queue = [user.id for user in friends[1:]]
         print("Wszyscy (all): dzwonię kolejno do "
               + ", ".join(user.id for user in friends) + ".")
-        self._advance_call_queue()
+        try:
+            self.switch_peer(friends[0].id)
+        except (PermissionError, RuntimeError, ValueError) as exc:
+            print(exc)
+            self.call_queue = []
+            return
+        self.initiate_call()
 
     def call_noone(self) -> None:
         """Komenda "polacz noone": nikt, brak połączenia z kimkolwiek."""
@@ -2884,7 +3285,18 @@ class Communicator:
               "Stan: disabled.")
 
     def _advance_call_queue(self) -> None:
+        """Kolejna osoba z polacz all: transmisja automatyczna.
+
+        Bez zgoda wlacz kolejka jest czyszczona (bez cichego
+        wznowienia po późniejszym włączeniu) i nikt nie dzwoni sam.
+        """
         if not self.call_queue:
+            return
+        if not self.sender_consent.allows_automatic(
+                CATEGORY_CALL_QUEUE):
+            print("Kolejka polacz all wyczyszczona: kolejna osoba "
+                  "wymaga zgody na transmisje w tle (zgoda wlacz).")
+            self.call_queue = []
             return
         next_id = self.call_queue.pop(0)
         try:
@@ -2893,10 +3305,22 @@ class Communicator:
             print(exc)
             self._advance_call_queue()
             return
-        self.initiate_call()
+        self.initiate_call(automatic_category=CATEGORY_CALL_QUEUE)
 
-    def initiate_call(self) -> None:
-        """Inicjuj połączenie ze znajomym (dostępne dla każdego)."""
+    def initiate_call(self, *, automatic_category: str | None = None
+                      ) -> None:
+        """Inicjuj połączenie ze znajomym.
+
+        Domyślnie jawna komenda zadzwon/polacz/mysl: zgoda na to
+        jedno zaproszenie do tego znajomego. automatic_category
+        tylko dla kolejki polacz all po czasie (zgoda wlacz).
+        """
+        if automatic_category is not None and not \
+                self.sender_consent.allows_automatic(
+                    automatic_category):
+            print("Połączenie automatyczne zablokowane: brak zgody "
+                  "nadawcy (zgoda wlacz).")
+            return
         try:
             call_id = self.call.initiate()
         except RuntimeError as exc:
@@ -2906,17 +3330,35 @@ class Communicator:
         self.telemetry.record("call.initiate", "ringing")
         self._ringing_notified_for = None
         if self.redis_signaling is not None:
-            # Presence przed dzwonieniem + zaproszenie do skrzynki:
-            # czeka na odbiorcę z ACK także, gdy jest offline.
+            # Zaproszenie do skrzynki Redis to część tej jednej,
+            # jawnie nakazanej transmisji (albo kolejki polacz all
+            # przy zgoda wlacz): token wiąże je z tym znajomym
+            # i tym połączeniem. Prezencja w tle to osobna kategoria.
             try:
+                if automatic_category is None:
+                    redis_token = self.sender_consent.issue_explicit(
+                        "redis_invite", peer_id=self.peer_user.id,
+                        payload=call_id)
+                    self.sender_consent.require_explicit(
+                        redis_token, "redis_invite",
+                        peer_id=self.peer_user.id, payload=call_id)
                 online = self.redis_signaling.is_online(self.peer_user.id)
                 self.redis_signaling.send_invite(self.peer_user.id, call_id)
                 print(f"Redis: {self.peer_user.display_name} jest "
                       f"{'online' if online else 'offline'}; zaproszenie "
                       "czeka w skrzynce do potwierdzenia (ACK).")
+            except ConsentDenied as exc:
+                print(exc)
             except Exception as exc:  # Redis niedostępny: dzwonimy dalej
                 self._redis_warn(exc)
-        self._send_control("invite", call_id)
+        if automatic_category is not None:
+            self._send_control(
+                "invite", call_id,
+                automatic_category=automatic_category)
+        else:
+            self._send_control(
+                "invite", call_id,
+                consent_token=self._control_token("invite", call_id))
         print(f"Dzwonię do {self.peer_user.display_name} "
               f"({self.peer_user.id})… czekam na akceptację "
               f"(e = zakończ).")
@@ -2929,7 +3371,10 @@ class Communicator:
             print(exc)
             return
         self.telemetry.record("call.accept", "accepted")
-        self._send_control("accept", call_id)
+        # Jawna komenda odbierz: zgoda na tę jedną akceptację.
+        self._send_control(
+            "accept", call_id,
+            consent_token=self._control_token("accept", call_id))
         print("Połączenie zaakceptowane. Enter = nadawanie PTT, "
               "e = zakończ.")
         self._flush_thought_queue()
@@ -2942,22 +3387,39 @@ class Communicator:
             print(exc)
             return
         self.telemetry.record("call.reject", "ok")
-        self._send_control("reject", call_id)
+        self._send_control(
+            "reject", call_id,
+            consent_token=self._control_token("reject", call_id))
         self._clear_thought_queue("połączenie odrzucone")
         print("Połączenie odrzucone. Stan: disabled.")
 
-    def end_call(self, *, notify: bool = True) -> None:
-        """Zakończ połączenie w dowolnym stanie (dostępne dla każdego)."""
+    def end_call(self, *, notify: bool = True,
+                 protocol_response: bool = False) -> None:
+        """Zakończ połączenie w dowolnym stanie.
+
+        Jawna komenda rozlacz to zgoda na ten jeden komunikat end;
+        protocol_response tylko dla automatycznego kicka antyspam
+        (komunikat bez treści, blokowany po zgoda wylacz)."""
         call_id = self.call.end()
+        self.chatbot.clear_history()  # historia bota tylko w sesji
         self.call_queue = []  # rozlacz przerywa też kolejkę "all"
         self._clear_thought_queue("połączenie zakończone")
-        self.transmitting.clear()
+        self._stop_ptt()
+        for token in list(self._voice_consent_tokens):
+            self.sender_consent.revoke(token)
+        self._voice_consent_tokens.clear()
         if call_id is None:
             print("Brak aktywnego połączenia. Stan: disabled.")
             return
         self.telemetry.record("call.end", "ended")
         if notify:
-            self._send_control("end", call_id)
+            if protocol_response:
+                self._send_control("end", call_id,
+                                   protocol_response=True)
+            else:
+                self._send_control(
+                    "end", call_id,
+                    consent_token=self._control_token("end", call_id))
         print("Połączenie zakończone. Stan: disabled.")
 
     def record_default_voice(self) -> None:
@@ -3016,8 +3478,21 @@ class Communicator:
         with self._text_lock:
             self.text_messages.append(entry)
             self._seen_text_ids.add(entry["id"])
-        self._send_control("text", self.call.call_id or "",
-                           text=text, msg_id=entry["id"])
+        # Jawna komenda wiadomosc: zgoda tylko na ten tekst do
+        # tego znajomego (token jednorazowy w bramce nadawcy).
+        sent = self._send_control(
+            "text", self.call.call_id or "", text=text,
+            msg_id=entry["id"],
+            consent_token=self._control_token(
+                "text", self.call.call_id or "", text=text,
+                msg_id=entry["id"]))
+        if not sent:
+            with self._text_lock:
+                self.text_messages.remove(entry)
+                self._seen_text_ids.discard(entry["id"])
+            raise ConsentDenied(
+                "Wiadomość zablokowana: brak zgody nadawcy na tę "
+                "transmisję.")
         self.telemetry.record(
             "message.text", "sent", direction="out",
             length_bucket=telemetry_length_bucket(len(text)))
@@ -3048,9 +3523,13 @@ class Communicator:
                   f"{self.spam_guard.window_seconds:.0f} s. "
                   "Wiadomość zablokowana.")
             return
-        self._deliver_spoken_text(text)
+        # Jawna komenda powiedz: zgoda tylko na ten tekst.
+        token = self.sender_consent.issue_explicit(
+            "say", peer_id=self.peer_user.id, payload=text)
+        self._deliver_spoken_text(text, token)
 
-    def _deliver_spoken_text(self, text: str) -> str:
+    def _deliver_spoken_text(self, text: str,
+                             consent_token=None) -> str:
         """
         Wypowiada tekst w zaakceptowanym połączeniu; zwraca tryb.
 
@@ -3062,18 +3541,42 @@ class Communicator:
         usłyszy systemowym TTS (a bez TTS zobaczy jako tekst).
         --tts piper pomija chmurę, --tts system pomija Piper
         i Fish. Gdy synteza głosem się nie uda, tekst leci
-        jako fallback, o ile połączenie trwa. Wywołujący
-        sprawdza wcześniej akceptację i antyspam.
+        jako fallback, o ile połączenie trwa i token zgody
+        nadawcy dalej jest ważny. Wywołujący sprawdza wcześniej
+        akceptację i antyspam.
+
+        Zgoda nadawcy: consent_token to token jawnej komendy
+        powiedz/mysl związany z dokładnie tym tekstem i odbiorcą;
+        bez ważnego tokenu nic nie wychodzi (tryb "blocked").
+        Synteza Fish Audio (transmisja tekstu do chmury) i ramki
+        audio są sprawdzane jeszcze raz przed wysyłką, więc
+        zgoda wylacz w międzyczasie je zatrzymuje.
         """
+        if consent_token is None or not any(
+                self.sender_consent.authorize_explicit(
+                    consent_token, kind, peer_id=self.peer_user.id,
+                    payload=text, consume=False)
+                for kind in ("say", "thought", "thought_source")):
+            print("Transmisja głosowa zablokowana: brak zgody "
+                  "nadawcy na dokładnie ten tekst.")
+            return "blocked"
         me = self.address_book.self_user
         # 1) Piper-klon: pierwszy, bo lokalny i offline.
         if self.tts_choice in ("auto", "piper") \
                 and self.piper_tts.available:
-            self._send_control("message", self.call.call_id,
-                               text=text, voice="piper")
+            voice_token = self._issue_voice_token(text)
+            if not self._send_control(
+                    "message", self.call.call_id, text=text,
+                    voice="piper",
+                    consent_token=self._control_token(
+                        "message", self.call.call_id, text=text,
+                        voice="piper")):
+                self.sender_consent.revoke(voice_token)
+                return "blocked"
             print(f"Ty (sklonowany głos, Piper lokalnie): {text}")
             threading.Thread(target=self._speak_with_piper,
-                             args=(text,), daemon=True).start()
+                             args=(text, voice_token),
+                             daemon=True).start()
             self.telemetry.record(
                 "voice.synthesis", "ok", mode="piper_cloned_voice",
                 length_bucket=telemetry_length_bucket(len(text)))
@@ -3087,11 +3590,18 @@ class Communicator:
             if self.tts_choice == "auto" else None
         if voice is not None and self.fish_voice.available:
             call_id = self.call.call_id
-            self._send_control("message", call_id, text=text,
-                               voice="cloned")
+            voice_token = self._issue_voice_token(text)
+            if not self._send_control(
+                    "message", call_id, text=text, voice="cloned",
+                    consent_token=self._control_token(
+                        "message", call_id, text=text,
+                        voice="cloned")):
+                self.sender_consent.revoke(voice_token)
+                return "blocked"
             print(f"Ty (domyślny głos {voice.label}): {text}")
             threading.Thread(target=self._speak_with_default_voice,
-                             args=(text, voice), daemon=True).start()
+                             args=(text, voice, voice_token),
+                             daemon=True).start()
             self.telemetry.record(
                 "voice.synthesis", "ok", mode="cloned_voice",
                 length_bucket=telemetry_length_bucket(len(text)))
@@ -3105,15 +3615,27 @@ class Communicator:
                       "wysyłam tekst, rozmówca usłyszy go głosem "
                       "systemowym.")
         # 3) Tekst + TTS systemowy odbiorcy (bez TTS: sam tekst).
-        self._send_control("message", self.call.call_id, text=text)
+        if not self._send_control(
+                "message", self.call.call_id, text=text,
+                consent_token=self._control_token(
+                    "message", self.call.call_id, text=text)):
+            return "blocked"
         print(f"Ty (tekst/TTS): {text}")
         self.telemetry.record(
             "voice.synthesis", "fallback", mode="system_tts",
             length_bucket=telemetry_length_bucket(len(text)))
         return "system_tts"
 
+    def _issue_voice_token(self, text: str):
+        """Token na syntezę i ramki audio dokładnie tego tekstu."""
+        token = self.sender_consent.issue_explicit(
+            "voice", peer_id=self.peer_user.id, payload=text)
+        self._voice_consent_tokens.add(token)
+        return token
+
     def send_thought(self, text: str,
-                     source: str = "typed") -> ThoughtDelivery:
+                     source: str = "typed",
+                     consent_kind: str = "thought") -> ThoughtDelivery:
         """
         Myśl jako tekst ze źródła myśli (thought_voice.py).
 
@@ -3125,6 +3647,12 @@ class Communicator:
         fallbackiem na TTS systemowy i tekst. Audio nigdy nie
         płynie przed akceptacją. Prototyp nie czyta myśli: tekst
         pochodzi z podłączonego źródła (wpisany, plik, przyszłe BCI).
+
+        Zgoda nadawcy: jawna komenda mysl to zgoda na tę jedną myśl
+        (token związany z treścią i odbiorcą, także gdy myśl czeka
+        w kolejce na akceptację). zgoda wylacz czyści kolejkę
+        i unieważnia token. Myśli ze źródła w tle idą przez
+        poll_thought_source(automatic=True) i wymagają zgoda wlacz.
         """
         cleaned = validate_thought_text(text, MAX_TEXT_MESSAGE_CHARS)
         if not self.address_book.can_connect(self.peer_user.id):
@@ -3140,6 +3668,8 @@ class Communicator:
                 f"{own.count} razy w ciągu "
                 f"{self.spam_guard.window_seconds:.0f} s. "
                 "Myśl zablokowana.")
+        token = self.sender_consent.issue_explicit(
+            consent_kind, peer_id=self.peer_user.id, payload=cleaned)
         if self.call.state is CallState.IDLE:
             # Myśl nawiązuje komunikację: dzwonimy do znajomego,
             # a myśl czeka w kolejce na jego akceptację.
@@ -3147,7 +3677,10 @@ class Communicator:
         delivery = self.thought_pipeline.submit(
             cleaned, peer_id=self.peer_user.id, can_connect=True,
             audio_allowed=self.call.audio_allowed,
-            deliver=self._deliver_spoken_text, source=source)
+            deliver=self._deliver_spoken_text, source=source,
+            consent_token=token)
+        if delivery.status == "sent":
+            self.sender_consent.revoke(token)
         self.telemetry.record(
             "thought.submit",
             "queued" if delivery.status == "queued" else "sent",
@@ -3163,19 +3696,32 @@ class Communicator:
                   f"{THOUGHT_QUEUE_TIMEOUT_SECONDS:.0f} s: {cleaned}")
         return delivery
 
-    def poll_thought_source(self, source) -> ThoughtDelivery | None:
-        """Odbiera jedną myśl ze źródła i puszcza ją w przepływ."""
+    def poll_thought_source(self, source, *,
+                            automatic: bool = False
+                            ) -> ThoughtDelivery | None:
+        """Odbiera jedną myśl ze źródła i puszcza ją w przepływ.
+
+        automatic=True to odpytywanie źródła w tle (plik/BCI bez
+        jawnej komendy na każdą myśl): wymaga zgoda wlacz i bez
+        niej źródło nie jest nawet odpytywane, myśl nie ginie.
+        Domyślnie wywołanie jest jawną decyzją właściciela."""
+        if automatic:
+            self.sender_consent.require_automatic(
+                CATEGORY_THOUGHT_SOURCE)
         text = source.poll()
         if text is None:
             return None
         return self.send_thought(
-            text, source=getattr(source, "name", "external"))
+            text, source=getattr(source, "name", "external"),
+            consent_kind=("thought_source" if automatic
+                          else "thought"))
 
     def _flush_thought_queue(self) -> None:
         """Po akceptacji wypowiada zakolejkowane myśli po kolei."""
         for delivery in self.thought_pipeline.flush(
                 audio_allowed=self.call.audio_allowed,
                 deliver=self._deliver_spoken_text):
+            self.sender_consent.revoke(delivery.consent_token)
             if delivery.status == "expired":
                 self.telemetry.record("thought.expired", "timeout")
                 print(f"Myśl wygasła w kolejce (timeout oczekiwania "
@@ -3187,6 +3733,8 @@ class Communicator:
 
     def _clear_thought_queue(self, reason: str) -> None:
         cleared = self.thought_pipeline.clear(reason)
+        for delivery in cleared:
+            self.sender_consent.revoke(delivery.consent_token)
         if cleared:
             self.telemetry.record("thought.cleared", "cleared",
                                   count=len(cleared))
@@ -3194,30 +3742,44 @@ class Communicator:
             print(f"Usunięto {len(cleared)} myśli z kolejki "
                   f"({reason}); nie zostały wysłane.")
 
-    def _speak_with_default_voice(self, text: str, voice) -> None:
-        """Syntezuje zdanie domyślnym głosem (Fish) i nadaje PCM."""
+    def _speak_with_default_voice(self, text: str, voice,
+                                  consent_token=None) -> None:
+        """Syntezuje zdanie domyślnym głosem (Fish) i nadaje PCM.
+
+        Synteza Fish to transmisja tekstu do chmury: tylko przy
+        ważnym tokenie zgody na dokładnie ten tekst."""
         self._speak_synthesized(
-            text, mode="cloned_voice",
+            text, mode="cloned_voice", consent_token=consent_token,
             synthesize=lambda: self.fish_voice.synthesize_pcm16(
                 text, voice, sample_rate=self.config.sample_rate))
 
-    def _speak_with_piper(self, text: str) -> None:
+    def _speak_with_piper(self, text: str,
+                          consent_token=None) -> None:
         """Syntezuje zdanie Piperem (model sklonowanego głosu
         nadawcy, lokalnie offline) i nadaje ramki PCM."""
         self._speak_synthesized(
             text, mode="piper_cloned_voice",
+            consent_token=consent_token,
             synthesize=lambda: self.piper_tts.synthesize_pcm16(
                 text, sample_rate=self.config.sample_rate))
 
     def _speak_synthesized(self, text: str, *, mode: str,
-                           synthesize) -> None:
+                           synthesize, consent_token=None) -> None:
         """Wspólny tor syntezy głosem nadawcy: PCM -> ramki UDP.
 
         Błąd syntezy (Fish albo Piper) nie wywraca połączenia:
         kończy się fallbackiem na tekst, który odbiorca
         usłyszy TTS systemowym albo zobaczy jako tekst, o ile
-        połączenie trwa.
+        połączenie trwa i token zgody nadawcy dalej jest ważny.
+        Zgoda wylacz przed syntezą zatrzymuje też syntezę Fish
+        (tekst nie leci do chmury) i ramki audio.
         """
+        if not self.sender_consent.authorize_explicit(
+                consent_token, "voice", peer_id=self.peer_user.id,
+                payload=text, consume=False):
+            print("\nSynteza zablokowana: brak zgody nadawcy na "
+                  "dokładnie ten tekst.")
+            return
         try:
             with self.telemetry.span(
                     "voice.synthesis", mode=mode,
@@ -3227,15 +3789,29 @@ class Communicator:
             self.telemetry.record(
                 "voice.synthesis", "fallback", mode="system_tts")
             print(f"\nSynteza głosem nieudana: {exc}")
-            if self.call.audio_allowed and self.call.call_id:
-                self._send_control("message", self.call.call_id,
-                                   text=text)
+            # Fallback tekstowy tylko przy dalej ważnym tokenie
+            # zgody na dokładnie ten tekst (nie po zgoda wylacz).
+            if self.call.audio_allowed and self.call.call_id \
+                    and self.sender_consent.authorize_explicit(
+                        consent_token, "voice",
+                        peer_id=self.peer_user.id, payload=text,
+                        consume=False):
+                self._send_control(
+                    "message", self.call.call_id, text=text,
+                    consent_token=self._control_token(
+                        "message", self.call.call_id, text=text))
             return
         for frame in pcm_frames(pcm, PCM_FRAME_BYTES):
             if self.stop_event.is_set() or not self.call.audio_allowed:
                 return
+            if not self.sender_consent.authorize_explicit(
+                    consent_token, "voice",
+                    peer_id=self.peer_user.id, payload=text,
+                    consume=False):
+                return
             try:
-                self._send_queue.put(frame, timeout=5)
+                self._send_queue.put(
+                    (frame, consent_token, "voice", text), timeout=5)
             except queue.Full:
                 return
             time.sleep(FRAME_MS / 1000)
@@ -3248,7 +3824,9 @@ class Communicator:
               f"{verdict.word!r} {verdict.count} razy w ciągu "
               f"{self.spam_guard.window_seconds:.0f} s. Kick z "
               f"połączenia na {self.spam_guard.kick_seconds:.0f} s.")
-        self.end_call()
+        # Kick to automatyczna ochrona: komunikat end bez treści
+        # jako odpowiedź protokołu (blokowany po zgoda wylacz).
+        self.end_call(protocol_response=True)
 
     def feed_spoken_words(self, user_id: str, text: str) -> bool:
         """
@@ -3285,7 +3863,8 @@ class Communicator:
                 print(f"\nOdrzucono połączenie od "
                       f"{self.peer_user.display_name}: kick za spam, "
                       f"zostało {remaining:.0f} s.")
-                self._send_control("busy", call_id)
+                self._send_control("busy", call_id,
+                                   protocol_response=True)
                 return
             action = self.call.on_invite(call_id)
             self.telemetry.record(
@@ -3295,13 +3874,17 @@ class Communicator:
             if action == "ring":
                 print(f"\n\a{incoming_call_announcement(self.peer_user)}")
                 print(f"Tryb: {self.call.availability.label_pl}.")
-                self._send_control("ringing", call_id)
+                self._send_control("ringing", call_id,
+                                   protocol_response=True)
             elif action == "duplicate":
-                self._send_control("ringing", call_id)
+                self._send_control("ringing", call_id,
+                                   protocol_response=True)
             elif action == "accept_again":
-                self._send_control("accept", call_id)
+                self._send_control("accept", call_id,
+                                   protocol_response=True)
             else:  # busy
-                self._send_control("busy", call_id)
+                self._send_control("busy", call_id,
+                                   protocol_response=True)
         elif message_type == "ringing":
             if self.call.state is CallState.CALLING \
                     and call_id == self.call.call_id \
@@ -3349,7 +3932,8 @@ class Communicator:
                     length_bucket=telemetry_length_bucket(len(text)))
                 print(f"\n💬 {self.peer_user.display_name}: {text}")
             # Potwierdzenie dostarczenia (też dla duplikatu).
-            self._send_control("text_ack", call_id, msg_id=msg_id)
+            self._send_control("text_ack", call_id, msg_id=msg_id,
+                               protocol_response=True)
         elif message_type == "text_ack":
             msg_id = str(message.get("msg_id", ""))
             with self._text_lock:
@@ -3383,7 +3967,7 @@ class Communicator:
                     "call.remote_end",
                     {"reject": "rejected", "busy": "busy",
                      "end": "ended"}[message_type])
-                self.transmitting.clear()
+                self._stop_ptt()
                 self._clear_thought_queue(
                     "połączenie zakończone przez rozmówcę")
                 label = {"reject": "odrzucił(a) połączenie",
@@ -3400,19 +3984,33 @@ class Communicator:
                   "dalej bez presence i skrzynki zaproszeń.",
                   file=sys.stderr)
 
-    def _redis_heartbeat(self) -> None:
+    def _redis_heartbeat(self) -> bool:
+        """Prezencja w tle: tylko przy włączonej kategorii presence
+        (świadoma konfiguracja --redis-url albo zgoda wlacz);
+        zgoda wylacz zatrzymuje heartbeat natychmiast."""
         if self.redis_signaling is None:
-            return
+            return False
+        if not self.sender_consent.allows_automatic(
+                CATEGORY_PRESENCE):
+            return False
         try:
             self.redis_signaling.heartbeat()
         except Exception as exc:
             self._redis_warn(exc)
+            return False
+        return True
 
     def _poll_redis_invites(self) -> None:
         """Zaproszenia ze skrzynki Redis: ta sama reguła co UDP —
         dzwonić może tylko wybrany znajomy z książki, audio dopiero
-        po akceptacji. Każde zaproszenie potwierdzamy ACK."""
+        po akceptacji. Każde zaproszenie potwierdzamy ACK.
+        Odpytywanie skrzynki i ACK w tle wymagają włączonej
+        kategorii presence (konfiguracja Redis albo zgoda wlacz);
+        po zgoda wylacz nic nie jest odpytywane ani potwierdzane."""
         if self.redis_signaling is None:
+            return
+        if not self.sender_consent.allows_automatic(
+                CATEGORY_PRESENCE):
             return
         try:
             invites = self.redis_signaling.pending_invites()
@@ -3438,31 +4036,53 @@ class Communicator:
                 print(f"\n\a{incoming_call_announcement(self.peer_user)}")
                 print(f"Tryb: {self.call.availability.label_pl}. "
                       "(zaproszenie ze skrzynki Redis)")
-                self._send_control("ringing", call_id)
+                self._send_control("ringing", call_id,
+                                   protocol_response=True)
             elif action == "duplicate":
-                self._send_control("ringing", call_id)
+                self._send_control("ringing", call_id,
+                                   protocol_response=True)
             elif action == "accept_again":
-                self._send_control("accept", call_id)
+                self._send_control("accept", call_id,
+                                   protocol_response=True)
             else:  # busy
-                self._send_control("busy", call_id)
+                self._send_control("busy", call_id,
+                                   protocol_response=True)
+
+    def _maybe_retransmit_invite(self, now: float,
+                                 last_invite: float) -> float:
+        """Ponowna wysyłka zaproszenia: transmisja automatyczna.
+
+        Pierwsze zaproszenie idzie na tokenie jawnej komendy;
+        retransmisja co 2 s wymaga zgoda wlacz (kategoria
+        retransmission, domyślnie wyłączona). Zwraca czas
+        ostatniej próby."""
+        if self.call.state is not CallState.CALLING \
+                or not self.call.call_id:
+            return last_invite
+        if now - last_invite < 2.0:
+            return last_invite
+        if self.sender_consent.allows_automatic(
+                CATEGORY_RETRANSMISSION):
+            self._send_control(
+                "invite", self.call.call_id,
+                automatic_category=CATEGORY_RETRANSMISSION)
+        return now
 
     def _signaling_loop(self) -> None:
-        """Retransmisja zaproszenia i timeout dzwonienia."""
+        """Timeout dzwonienia, retransmisja (zgoda wlacz), Redis."""
         last_invite = 0.0
         last_heartbeat = 0.0
         last_poll = 0.0
         while not self.stop_event.is_set():
             if self.call.tick() == "timeout":
-                self.transmitting.clear()
+                self._stop_ptt()
                 self._clear_thought_queue("timeout dzwonienia")
                 print("\nBrak odpowiedzi — połączenie wygasło. "
                       "Stan: disabled.")
                 self._advance_call_queue()  # następny z "polacz all"
             now = time.monotonic()
-            if self.call.state is CallState.CALLING and self.call.call_id:
-                if now - last_invite >= 2.0:
-                    last_invite = now
-                    self._send_control("invite", self.call.call_id)
+            last_invite = self._maybe_retransmit_invite(
+                now, last_invite)
             if self.redis_signaling is not None:
                 if now - last_heartbeat >= 10.0:
                     last_heartbeat = now
@@ -3496,19 +4116,81 @@ class Communicator:
                 self._tor_sock = None
                 raise
 
+    # -- nadawanie PTT: jawna zgoda właściciela lokalnego ------------------
+
+    def set_ptt_transmitting(self, enabled: bool) -> bool:
+        """Jawne włączenie/wyłączenie nadawania PTT (Enter/nadaj,
+        przycisk GUI, flaga --always-on przy starcie).
+
+        Włączenie to zgoda na nadawanie mikrofonu do tego znajomego
+        do czasu wyłączenia, rozłączenia albo zgoda wylacz (token
+        związany z odbiorcą). Audio dalej tylko po akceptacji
+        połączenia przez odbiorcę."""
+        if enabled:
+            self._ptt_consent_token = \
+                self.sender_consent.issue_explicit(
+                    "ptt", peer_id=self.peer_user.id,
+                    payload=self.peer_user.id)
+            self.transmitting.set()
+        else:
+            self._stop_ptt()
+        return self.transmitting.is_set()
+
+    def _stop_ptt(self) -> None:
+        self.transmitting.clear()
+        if self._ptt_consent_token is not None:
+            self.sender_consent.revoke(self._ptt_consent_token)
+            self._ptt_consent_token = None
+
+    def enqueue_mic_frame(self, pcm: bytes) -> bool:
+        """Ramka mikrofonu do kolejki tylko przy jawnym PTT,
+        zaakceptowanym połączeniu i ważnym tokenie zgody."""
+        if not self.transmitting.is_set() \
+                or not self.call.audio_allowed:
+            return False
+        if not self.sender_consent.authorize_explicit(
+                self._ptt_consent_token, "ptt",
+                peer_id=self.peer_user.id,
+                payload=self.peer_user.id, consume=False):
+            return False
+        try:
+            self._send_queue.put_nowait(
+                (pcm, self._ptt_consent_token, "ptt",
+                 self.peer_user.id))
+        except queue.Full:
+            return False
+        return True
+
+    def _send_next_audio_frame(self, timeout: float = 0.2) -> bool:
+        """Jedna ramka audio: bramka zgody sprawdzana jeszcze raz
+        przed wysyłką, więc zgoda wylacz zatrzymuje też ramki
+        już zakolejkowane. Ramka bez tokenu nie wychodzi."""
+        try:
+            item = self._send_queue.get(timeout=timeout)
+        except queue.Empty:
+            return False
+        if not (isinstance(item, tuple) and len(item) == 4):
+            return False
+        pcm, token, kind, payload = item
+        if not self.call.audio_allowed:
+            return False
+        if not self.sender_consent.authorize_explicit(
+                token, kind, peer_id=self.peer_user.id,
+                payload=payload, consume=False):
+            return False
+        encoded = self.opus.encode(pcm) if self.opus else pcm
+        packet = self.cipher.encrypt_frame(self._sequence, encoded)
+        self._sequence += 1
+        try:
+            self._send_packet(packet)
+        except OSError as exc:
+            print(f"\nBłąd wysyłania: {exc}", file=sys.stderr)
+            return False
+        return True
+
     def _sender_loop(self) -> None:
         while not self.stop_event.is_set():
-            try:
-                pcm = self._send_queue.get(timeout=0.2)
-            except queue.Empty:
-                continue
-            payload = self.opus.encode(pcm) if self.opus else pcm
-            packet = self.cipher.encrypt_frame(self._sequence, payload)
-            self._sequence += 1
-            try:
-                self._send_packet(packet)
-            except OSError as exc:
-                print(f"\nBłąd wysyłania: {exc}", file=sys.stderr)
+            self._send_next_audio_frame(timeout=0.2)
 
     def _receiver_loop(self) -> None:
         if self.transport == "tor":
@@ -3608,7 +4290,9 @@ class Communicator:
             ) from exc
 
         if always_on:
-            self.transmitting.set()
+            # Flaga --always-on to jawna zgoda właściciela lokalnego
+            # na nadawanie PTT po akceptacji; zgoda wylacz je gasi.
+            self.set_ptt_transmitting(True)
 
         def on_input(indata, frames, time_info, status) -> None:
             if status:
@@ -3625,10 +4309,7 @@ class Communicator:
             if self.config.vad_threshold > 0 and \
                     rms_level(pcm) < self.config.vad_threshold:
                 return
-            try:
-                self._send_queue.put_nowait(pcm)
-            except queue.Full:
-                pass
+            self.enqueue_mic_frame(pcm)
 
         def playback_loop(stream) -> None:
             while not self.stop_event.is_set():
@@ -3870,6 +4551,10 @@ class Communicator:
             self._thought_command(parsed)
         elif command == "voice_channel":
             self._voice_channel_command(parsed)
+        elif command == "sender_consent":
+            self._sender_consent_command(parsed)
+        elif command in ("chatbot", "chatbot_ask"):
+            self._chatbot_command(parsed)
         elif command == "text":
             self._send_chat_command(parsed)
         elif command == "record_voice_sample":
@@ -3900,6 +4585,12 @@ class Communicator:
         """Ramka mikrofonu -> ASR -> ta sama komenda co wpisywana."""
         if self.speech_recognizer is None \
                 or not self.speech_recognizer.available:
+            return
+        if self.asr_engine == "moses" and not \
+                self.sender_consent.allows_automatic(
+                    CATEGORY_CLOUD_STT):
+            # Hostowane ASR: audio mikrofonu nie wychodzi bez
+            # zgody nadawcy (Vosk offline działa lokalnie).
             return
         text = self.speech_recognizer.feed(pcm)
         if not text:
@@ -3955,6 +4646,10 @@ class Communicator:
                 self._book_command(parsed)
             elif command == "set_self_phone":
                 self._self_phone_command(parsed)
+            elif command == "sender_consent":
+                self._sender_consent_command(parsed)
+            elif command in ("chatbot", "chatbot_ask"):
+                self._chatbot_command(parsed)
             elif command == "say":
                 self.send_text_message(parsed.text or "")
             elif command == "thought":
@@ -3994,10 +4689,10 @@ class Communicator:
                     print("Brak zaakceptowanego połączenia. "
                           "ksiazka = książka adresowa, odbierz = akceptuj przychodzące.")
                 elif self.transmitting.is_set():
-                    self.transmitting.clear()
+                    self.set_ptt_transmitting(False)
                     print("Nadawanie: wyłączone")
                 else:
-                    self.transmitting.set()
+                    self.set_ptt_transmitting(True)
                     print("Nadawanie: WŁĄCZONE")
             else:
                 print(command_help_text())
@@ -4178,7 +4873,8 @@ def self_test() -> None:
     mode.exit()
     assert mode.blocked_hint("add_user") is not None
 
-    # Unikalne adresy sieciowe i uprawnienia roota.
+    # Unikalne adresy sieciowe i root właściciela lokalnego
+    # (przykładowy użytkownik armani jest właścicielem tej książki).
     assert normalize_network_id("aa-bb-cc-dd-ee-ff") == "AA:BB:CC:DD:EE:FF"
     assert normalize_network_id("192.168.1.50") == "192.168.1.50"
     assert book.admin_id == "armani" and book.is_self_admin
@@ -4220,7 +4916,7 @@ def print_users(book: AddressBook) -> None:
           f"adres sieciowy: {book.self_user.network_id or '-'}, "
           f"telefon (alternatywne ID): {book.self_user.phone or '-'}, "
           f"uprawnienia: {permissions}")
-    print(f"Administrator (tylko jeden): {book.admin_id}")
+    print(f"Właściciel lokalny/root tego systemu: {book.admin_id}")
     print("Użytkownicy w książce adresowej:")
     for user in book.users.values():
         allowed = "TAK" if user.can_connect else "NIE"
@@ -4263,7 +4959,13 @@ def main(argv: list[str] | None = None) -> int:
                         help="próg VAD, np. 600; 0 wyłącza VAD")
     parser.add_argument("--always-on", action="store_true",
                         help="nadawanie PTT włączone od razu po akceptacji "
-                             "połączenia")
+                             "połączenia (jawna zgoda właściciela "
+                             "lokalnego; zgoda wylacz je gasi)")
+    parser.add_argument("--zgoda-automatyczna", action="store_true",
+                        help="świadomie włącz transmisje automatyczne/"
+                             "w tle nadawcy (ponowna wysyłka, kolejka "
+                             "polacz all, prezencja); domyślnie "
+                             "wyłączone, komendy: zgoda wlacz/wylacz")
     parser.add_argument("--stealth", action="store_true",
                         help="maskuj adres sieciowy w pakietach pseudonimem "
                              "wyliczanym z hasła pary (zmienia się co "
@@ -4319,6 +5021,20 @@ def main(argv: list[str] | None = None) -> int:
                         help="endpoint OTLP podany przez Ciebie, "
                              "np. http://127.0.0.1:4318; bez niego "
                              "telemetria nic nie wysyła po sieci")
+    parser.add_argument("--chatbot-provider",
+                        choices=["deepseek", "openai", "ollama"],
+                        default=None,
+                        help="dostawca chatbota (bot, nie człowiek; "
+                             "domyślnie wyłączony, włącza komenda "
+                             "chatbot wlacz): deepseek "
+                             "(DEEPSEEK_API_KEY), openai (inny "
+                             "endpoint zgodny z OpenAI, "
+                             "OPENAI_API_KEY) albo ollama "
+                             "(lokalnie, offline); klucz tylko "
+                             "ze zmiennej środowiskowej")
+    parser.add_argument("--chatbot-model", default=None,
+                        help="model chatbota, np. deepseek-chat "
+                             "(domyślnie) albo nazwa modelu Ollama")
     parser.add_argument("--tts", choices=list(TTS_CHOICES),
                         default=None,
                         help="backend syntezy myśli/powiedz: auto "
@@ -4449,8 +5165,9 @@ def main(argv: list[str] | None = None) -> int:
                              "własny) jako opcjonalne alternatywne "
                              "ID, np. +48600100200; NUMER=usun czyści")
     parser.add_argument("--set-admin", metavar="ID",
-                        help="przekaż administrację użytkownikowi "
-                             "(każdy jest fakerootem tylko we własnym systemie)")
+                        help="przekazanie administracji (zawsze odrzucane: "
+                             "root jest lokalny, właściciel systemu "
+                             "ma ROOT_PERMISSION tylko u siebie)")
     parser.add_argument("--oznacz", metavar="ID",
                         help="oznacz użytkownika flagą psów Przypała "
                              "w swojej książce adresowej")
@@ -4612,9 +5329,8 @@ def main(argv: list[str] | None = None) -> int:
             elif args.set_admin:
                 user = book.set_admin(args.set_admin)
                 book.save(book_path)
-                print(f"Administratorem jest teraz {user.display_name} "
-                      f"({user.id}). Administrator jest tylko jeden "
-                      "i nie ma dużo większych praw niż reszta.")
+                print(f"Właściciel lokalny tego systemu: "
+                      f"{user.display_name} ({user.id}).")
             else:
                 user_id, relation = args.set_relation
                 user = book.set_relation(user_id, Relation(relation.lower()))
@@ -4775,7 +5491,7 @@ def main(argv: list[str] | None = None) -> int:
         if not book.self_user.has_owner_permissions:
             raise SystemExit(
                 "Token może wygenerować tylko właściciel z uprawnieniami "
-                "ROOT/FAKEROOT_PERMISSION + WRITE_EXTERNAL_STORAGE.")
+                "ROOT_PERMISSION + WRITE_EXTERNAL_STORAGE we własnym systemie.")
         updated, token = generate_auth_token(book.self_user)
         book = dataclass_replace(book, self_user=updated)
         book.save(book_path)
@@ -4838,6 +5554,11 @@ def main(argv: list[str] | None = None) -> int:
             return None
         return int(value) if value.isdigit() else value
 
+    if args.chatbot_provider:
+        os.environ["COMMUNICATOR_CHATBOT_PROVIDER"] = \
+            args.chatbot_provider
+    if args.chatbot_model:
+        os.environ["COMMUNICATOR_CHATBOT_MODEL"] = args.chatbot_model
     telemetry = configure_telemetry(
         enabled=True if args.telemetry else None,
         exporter=args.telemetry_exporter,
@@ -4883,6 +5604,8 @@ def main(argv: list[str] | None = None) -> int:
             asr_engine=args.asr_engine or ("vosk" if args.asr else None),
             voice_isolator=args.voice_isolator,
             telemetry=telemetry,
+            sender_consent=SenderConsentGate(
+                automatic_enabled=args.zgoda_automatyczna),
             tts=args.tts,
             piper_tts=PiperTTS.from_env(
                 binary=args.piper_bin, model=args.piper_model,
