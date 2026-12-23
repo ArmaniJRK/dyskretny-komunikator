@@ -51,3 +51,15 @@ android {
 // i widżety platformy, rdzeń to czysty Kotlin. Dzięki temu APK
 // da się też zbudować ręcznie (kotlinc + aapt2 + d8), bez pobierania
 // bibliotek z sieci.
+
+kotlin {
+    sourceSets {
+        named("main") {
+            kotlin {
+                exclude("**/core/Main.kt")
+                exclude("**/core/XcapHttp.kt")
+                exclude("**/core/ChatbotHttp.kt")
+            }
+        }
+    }
+}
