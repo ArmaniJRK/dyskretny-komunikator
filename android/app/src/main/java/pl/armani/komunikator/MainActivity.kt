@@ -254,6 +254,7 @@ class MainActivity : Activity() {
         val friendId = field("id kontaktu (np. bakita)")
         val friendName = field("nazwa wyświetlana")
         val friendNetworkId = field("adres sieciowy / networkId (opcjonalnie)")
+        val friendIdTypeSpinner = IdTypes.makeSpinner(this)
         val friendPhone = field("telefon E.164 (opcjonalnie, alternatywne ID)")
         val relationSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(
@@ -273,6 +274,7 @@ class MainActivity : Activity() {
         root.addView(friendName)
         root.addView(relationSpinner)
         root.addView(friendNetworkId)
+        root.addView(friendIdTypeSpinner)
         root.addView(friendPhone)
         root.addView(friendHost)
         root.addView(friendPort)
@@ -282,7 +284,7 @@ class MainActivity : Activity() {
                 id = friendId.text.toString(),
                 displayName = friendName.text.toString(),
                 relationWire = relationSpinner.selectedItem.toString(),
-                networkId = friendNetworkId.text.toString(),
+                networkId = IdTypes.toStored(IdTypes.selected(friendIdTypeSpinner), friendNetworkId.text.toString()).ifEmpty { null },
                 phone = friendPhone.text.toString(),
                 host = friendHost.text.toString(),
                 port = friendPort.text.toString(),
@@ -298,7 +300,8 @@ class MainActivity : Activity() {
             val endpoint = store.endpointFor(peerId)
             friendId.setText(user.id)
             friendName.setText(user.displayName)
-            friendNetworkId.setText(user.networkId ?: "")
+            friendNetworkId.setText(IdTypes.stripPrefix(user.networkId))
+            IdTypes.select(friendIdTypeSpinner, IdTypes.fromStored(user.networkId))
             friendPhone.setText(user.phone ?: "")
             friendHost.setText(endpoint.host)
             friendPort.setText(endpoint.port.toString())
@@ -312,16 +315,19 @@ class MainActivity : Activity() {
         val selfIdField = field("moje id")
         val selfNameField = field("moja nazwa")
         val selfNetworkField = field("mój adres sieciowy / networkId")
+        val selfIdTypeSpinner = IdTypes.makeSpinner(this)
         val listenPortField = field("port nasłuchu UDP").apply {
             inputType = InputType.TYPE_CLASS_NUMBER
         }
         selfIdField.setText(book.selfUser.id)
         selfNameField.setText(book.selfUser.displayName)
-        selfNetworkField.setText(book.selfUser.networkId ?: "")
+        selfNetworkField.setText(IdTypes.stripPrefix(book.selfUser.networkId))
+        IdTypes.select(selfIdTypeSpinner, IdTypes.fromStored(book.selfUser.networkId))
         listenPortField.setText(settings.listenPort.toString())
         root.addView(selfIdField)
         root.addView(selfNameField)
         root.addView(selfNetworkField)
+        root.addView(selfIdTypeSpinner)
         root.addView(listenPortField)
         root.addView(button("Zapisz moje dane (port działa po restarcie)") {
             saveSelf(
