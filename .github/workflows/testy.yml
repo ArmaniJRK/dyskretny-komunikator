@@ -39,4 +39,4 @@ jobs:
       # Rdzen Kotlin: zero zaleznosci, kompilacja samym kotlinc
       # (wersja przypieta, apt ma za stary kotlin).
       - run: curl -sL -o /tmp/kotlin.zip https://github.com/JetBrains/kotlin/releases/download/v2.0.21/kotlin-compiler-2.0.21.zip && unzip -q /tmp/kotlin.zip -d /tmp && echo "/tmp/kotlinc/bin" >> "$GITHUB_PATH"
-      - run: cd kotlin && ./run-tests.sh
+      - run: cd kotlin && bash run-tests.sh
