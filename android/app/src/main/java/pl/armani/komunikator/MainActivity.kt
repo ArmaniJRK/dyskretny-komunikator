@@ -335,7 +335,9 @@ class MainActivity : Activity() {
 	})
         
         
-        root.addView(button("STRAZNIK - POKAZ BEZ HASLA") { Thread { GuardianAgent.scanOwnNetwork { m -> runOnUiThread { log(m) } } }.start() })
+        
+        root.addView(button("POKAZ MOJ MAC") { Thread { try { val ifs = java.net.NetworkInterface.getNetworkInterfaces(); for (ni in ifs) { val mac = ni.hardwareAddress; if (mac != null) { val m = mac.joinToString(":") { "%02X".format(it) }; runOnUiThread { log("MOJ MAC: " + ni.name + " = " + m) } } }; runOnUiThread { log("Randomizacja MAC: Android 10+ sam losuje MAC do WiFi - sprawdz w Ustawienia > WiFi > Twoja siec > Prywatnosc") } } catch (e: Exception) { runOnUiThread { log("MAC blad: " + e.message) } } }.start() })
+root.addView(button("STRAZNIK - POKAZ BEZ HASLA") { Thread { GuardianAgent.scanOwnNetwork { m -> runOnUiThread { log(m) } } }.start() })
 root.addView(button("WYLICZ CO SIE DA") {
             val src = try { friendNetworkId.text.toString() if (field) else "" } catch (e: Exception) { "" }
             val idIn = if (src.isNotBlank()) src else friendHost.text.toString()
