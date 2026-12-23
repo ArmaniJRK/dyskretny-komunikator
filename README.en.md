@@ -782,6 +782,45 @@ cryptography (AES-GCM, X25519), UDP/Tor/Redis transport, hardware
 audio, GUI and Android are not ported yet; the ported/not-ported
 list is in [`rust/README.en.md`](rust/README.en.md).
 
+## OpenTelemetry telemetry (Python and JS, off by default)
+
+Optional OpenTelemetry instrumentation: the `telemetry.py`
+module in Python and the `js/telemetry.js` module in the GUI
+page (opentelemetry.js, the [`js/`](js/README.md) directory).
+The communicator works without these libraries exactly as
+before — the import is optional and missing packages only
+produce a message.
+
+Enabling is deliberate and it is off by default:
+
+```sh
+pip install -r requirements-telemetry.txt   # only if you enable it
+python communicator.py --telemetry          # console exporter, local
+COMMUNICATOR_TELEMETRY=1 python gui.py       # or the env variable
+# network OTLP exporter only to your own endpoint:
+python communicator.py --telemetry --telemetry-exporter otlp \
+    --telemetry-endpoint http://127.0.0.1:4318
+```
+
+GUI page: `http://127.0.0.1:8765/?telemetry=1` (browser
+console), and with `telemetryExporter=otlp` plus
+`telemetryEndpoint=...` only to an endpoint you provide.
+Without the parameter the page works as before, also offline.
+
+Only event types and outcomes are collected, as spans plus the
+`communicator.events` counter: calling, accept/reject,
+disconnect, a thought from queue to delivery, voice synthesis,
+the delivery channel (headphones/v2k/muted), text messages.
+The privacy rule is absolute: telemetry contains **no thought
+or message content, no voice samples, no contact names or
+identifiers, no IP addresses and no device identifiers** —
+only the event type, outcome (ok/rejected/timeout), channel,
+synthesis mode, thought source, text length bucket, durations
+and counters. An attribute whitelist in `telemetry.py` and
+`js/telemetry.js` enforces this: an unknown key or a value
+outside the allowed set is dropped, so content cannot reach a
+span. An endpoint alone, without enabling, sends nothing.
+
 ## Anti-spam: kick for repeating a word
 
 The program analyzes written words from `powiedz` messages (and

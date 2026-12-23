@@ -1,0 +1,9 @@
+# Opcjonalna telemetria OpenTelemetry (telemetry.py).
+# Komunikator działa bez tych pakietów; instaluj tylko, gdy
+# świadomie włączasz telemetrię (--telemetry albo
+# COMMUNICATOR_TELEMETRY=1). Wersje zgodne z PyPI (2026-12-23).
+opentelemetry-api==1.46.2
+opentelemetry-sdk==1.46.2
+# Eksporter OTLP/HTTP: używany tylko, gdy sam podasz endpoint
+# (--telemetry-endpoint / COMMUNICATOR_TELEMETRY_ENDPOINT).
+opentelemetry-exporter-otlp-proto-http==1.46.2

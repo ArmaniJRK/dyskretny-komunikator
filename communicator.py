@@ -76,6 +76,8 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
 from opus_codec import OpusCodec
+from telemetry import Telemetry, configure_telemetry, get_telemetry
+from telemetry import length_bucket as telemetry_length_bucket
 from voice_delivery import (
     CHANNEL_HEADPHONES,
     HeadphoneChannel,
@@ -2004,9 +2006,13 @@ class Communicator:
                  asr_engine: str | None = None,
                  voice_isolator: bool = False,
                  voice_delivery: str | None = None,
-                 v2k_backend=None) -> None:
+                 v2k_backend=None,
+                 telemetry: Telemetry | None = None) -> None:
         self.address_book = address_book
         self.address_book_path = address_book_path
+        # Telemetria OpenTelemetry (telemetry.py): domyślnie
+        # wyłączona, bez treści myśli/wiadomości i bez kontaktów.
+        self.telemetry = telemetry or get_telemetry()
         # Egzekwowanie reguły: bez wpisu "znajomy" nie ma połączenia.
         self.peer_user = address_book.require_friend(peer_user_id)
         self.peer = peer or self.peer_user.endpoint()
@@ -2288,8 +2294,10 @@ class Communicator:
         try:
             call_id = self.call.initiate()
         except RuntimeError as exc:
+            self.telemetry.record("call.initiate", "rejected")
             print(exc)
             return
+        self.telemetry.record("call.initiate", "ringing")
         self._ringing_notified_for = None
         if self.redis_signaling is not None:
             # Presence przed dzwonieniem + zaproszenie do skrzynki:
@@ -2311,8 +2319,10 @@ class Communicator:
         try:
             call_id = self.call.accept()
         except RuntimeError as exc:
+            self.telemetry.record("call.accept", "rejected")
             print(exc)
             return
+        self.telemetry.record("call.accept", "accepted")
         self._send_control("accept", call_id)
         print("Połączenie zaakceptowane. Enter = nadawanie PTT, "
               "e = zakończ.")
@@ -2322,8 +2332,10 @@ class Communicator:
         try:
             call_id = self.call.reject()
         except RuntimeError as exc:
+            self.telemetry.record("call.reject", "rejected")
             print(exc)
             return
+        self.telemetry.record("call.reject", "ok")
         self._send_control("reject", call_id)
         self._clear_thought_queue("połączenie odrzucone")
         print("Połączenie odrzucone. Stan: disabled.")
@@ -2337,6 +2349,7 @@ class Communicator:
         if call_id is None:
             print("Brak aktywnego połączenia. Stan: disabled.")
             return
+        self.telemetry.record("call.end", "ended")
         if notify:
             self._send_control("end", call_id)
         print("Połączenie zakończone. Stan: disabled.")
@@ -2399,6 +2412,9 @@ class Communicator:
             self._seen_text_ids.add(entry["id"])
         self._send_control("text", self.call.call_id or "",
                            text=text, msg_id=entry["id"])
+        self.telemetry.record(
+            "message.text", "sent", direction="out",
+            length_bucket=telemetry_length_bucket(len(text)))
         print(f"Ty (wiadomość do {self.peer_user.display_name}): "
               f"{text}")
         return dict(entry)
@@ -2447,6 +2463,9 @@ class Communicator:
             print(f"Ty (domyślny głos {voice.label}): {text}")
             threading.Thread(target=self._speak_with_default_voice,
                              args=(text, voice), daemon=True).start()
+            self.telemetry.record(
+                "voice.synthesis", "ok", mode="cloned_voice",
+                length_bucket=telemetry_length_bucket(len(text)))
             return "cloned_voice"
         if voice is None:
             print("Nie masz jeszcze domyślnego głosu. Nagraj go raz "
@@ -2456,6 +2475,9 @@ class Communicator:
                   "rozmówca usłyszy go głosem systemowym.")
         self._send_control("message", self.call.call_id, text=text)
         print(f"Ty (tekst/TTS): {text}")
+        self.telemetry.record(
+            "voice.synthesis", "fallback", mode="system_tts",
+            length_bucket=telemetry_length_bucket(len(text)))
         return "system_tts"
 
     def send_thought(self, text: str,
@@ -2494,6 +2516,13 @@ class Communicator:
             cleaned, peer_id=self.peer_user.id, can_connect=True,
             audio_allowed=self.call.audio_allowed,
             deliver=self._deliver_spoken_text, source=source)
+        self.telemetry.record(
+            "thought.submit",
+            "queued" if delivery.status == "queued" else "sent",
+            source=source if source in ("typed", "file", "external")
+            else "external",
+            queue_size=self.thought_pipeline.pending,
+            length_bucket=telemetry_length_bucket(len(cleaned)))
         if delivery.status == "queued":
             print(f"Myśl czeka w kolejce ({self.thought_pipeline.pending}"
                   f"/{THOUGHT_QUEUE_LIMIT}) na akceptację "
@@ -2516,11 +2545,19 @@ class Communicator:
                 audio_allowed=self.call.audio_allowed,
                 deliver=self._deliver_spoken_text):
             if delivery.status == "expired":
+                self.telemetry.record("thought.expired", "timeout")
                 print(f"Myśl wygasła w kolejce (timeout oczekiwania "
                       f"na akceptację): {delivery.text}")
+            elif delivery.status == "sent":
+                self.telemetry.record(
+                    "thought.delivered", "delivered",
+                    mode=delivery.mode or "text")
 
     def _clear_thought_queue(self, reason: str) -> None:
         cleared = self.thought_pipeline.clear(reason)
+        if cleared:
+            self.telemetry.record("thought.cleared", "cleared",
+                                  count=len(cleared))
         if cleared:
             print(f"Usunięto {len(cleared)} myśli z kolejki "
                   f"({reason}); nie zostały wysłane.")
@@ -2528,9 +2565,14 @@ class Communicator:
     def _speak_with_default_voice(self, text: str, voice) -> None:
         """Syntezuje zdanie domyślnym głosem i nadaje ramki PCM."""
         try:
-            pcm = self.fish_voice.synthesize_pcm16(
-                text, voice, sample_rate=self.config.sample_rate)
+            with self.telemetry.span(
+                    "voice.synthesis", mode="cloned_voice",
+                    length_bucket=telemetry_length_bucket(len(text))):
+                pcm = self.fish_voice.synthesize_pcm16(
+                    text, voice, sample_rate=self.config.sample_rate)
         except ValueError as exc:
+            self.telemetry.record(
+                "voice.synthesis", "fallback", mode="system_tts")
             print(f"\nSynteza domyślnym głosem nieudana: {exc}")
             # Fallback końcowy: tekst (odbiorca usłyszy TTS
             # systemowy albo zobaczy tekst), jeśli połączenie trwa.
@@ -2595,6 +2637,10 @@ class Communicator:
                 self._send_control("busy", call_id)
                 return
             action = self.call.on_invite(call_id)
+            self.telemetry.record(
+                "call.incoming",
+                {"ring": "ringing", "duplicate": "duplicate",
+                 "accept_again": "accepted"}.get(action, "busy"))
             if action == "ring":
                 print(f"\n\a{incoming_call_announcement(self.peer_user)}")
                 print(f"Tryb: {self.call.availability.label_pl}.")
@@ -2613,6 +2659,7 @@ class Communicator:
                 print(f"Dzwoni u {self.peer_user.display_name}…")
         elif message_type == "accept":
             if self.call.on_accept(call_id):
+                self.telemetry.record("call.remote_accept", "accepted")
                 print(f"\n{self.peer_user.display_name} zaakceptował(a) "
                       "połączenie. Enter = nadawanie PTT, e = zakończ.")
                 self._flush_thought_queue()
@@ -2646,6 +2693,9 @@ class Communicator:
                         "direction": "in", "status": "odebrana",
                     })
             if not duplicate:
+                self.telemetry.record(
+                    "message.text", "delivered", direction="in",
+                    length_bucket=telemetry_length_bucket(len(text)))
                 print(f"\n💬 {self.peer_user.display_name}: {text}")
             # Potwierdzenie dostarczenia (też dla duplikatu).
             self._send_control("text_ack", call_id, msg_id=msg_id)
@@ -2675,6 +2725,10 @@ class Communicator:
                             daemon=True).start()
         elif message_type in ("reject", "busy", "end"):
             if self.call.on_remote_end(call_id):
+                self.telemetry.record(
+                    "call.remote_end",
+                    {"reject": "rejected", "busy": "busy",
+                     "end": "ended"}[message_type])
                 self.transmitting.clear()
                 self._clear_thought_queue(
                     "połączenie zakończone przez rozmówcę")
@@ -2873,11 +2927,20 @@ class Communicator:
             # Dostarczenie głosu kanałem odbiorcy (słuchawki albo
             # V2K): bramka w routerze sprawdza jeszcze raz znajomego,
             # akceptację i przełącznik wyciszenia odbiorcy.
-            self.voice_router.deliver_pcm(
+            delivery = self.voice_router.deliver_pcm(
                 pcm, sender_id=self.peer_user.id,
                 can_connect=self.address_book.can_connect(
                     self.peer_user.id),
                 audio_allowed=self.call.audio_allowed)
+            # Telemetria dostarczenia tylko przy zmianie wyniku/
+            # kanału, nie co ramkę audio.
+            delivery_key = (delivery.status, delivery.channel)
+            if delivery_key != getattr(
+                    self, "_last_delivery_telemetry", None):
+                self._last_delivery_telemetry = delivery_key
+                self.telemetry.record(
+                    "voice.delivery", delivery.status,
+                    channel=delivery.channel)
 
     # -- audio --------------------------------------------------------------
 
@@ -3062,6 +3125,8 @@ class Communicator:
             note = (" (brak podłączonego backendu V2K — głos pójdzie "
                     "słuchawkami; prototyp nie zawiera nadajnika V2K)")
         print(f"Kanał głosu odbiorcy: {label}{note}.")
+        self.telemetry.record("voice.channel", "selected",
+                              channel=chosen)
         return chosen
 
     def set_voice_channel_enabled(self, enabled: bool) -> None:
@@ -3070,6 +3135,9 @@ class Communicator:
             self.voice_router.preferred, enabled)
         print("Kanał głosu: " + ("włączony." if enabled else
               "wyłączony/wyciszony — głos nie będzie dostarczany."))
+        self.telemetry.record(
+            "voice.channel", "unmuted" if enabled else "muted",
+            channel=self.voice_router.preferred)
 
     def _voice_channel_command(self, parsed: ParsedCommand) -> None:
         try:
@@ -3532,6 +3600,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--codec", choices=["opus", "pcm"], default="opus",
                         help="kodek audio: opus (~24 kbit/s, wymaga "
                              "opuslib) albo pcm (bez kompresji)")
+    parser.add_argument("--telemetry", action="store_true",
+                        help="włącz telemetrię OpenTelemetry "
+                             "(domyślnie wyłączona; tylko typy "
+                             "zdarzeń i wyniki, bez treści myśli/"
+                             "wiadomości i bez kontaktów; wymaga "
+                             "pip install -r "
+                             "requirements-telemetry.txt)")
+    parser.add_argument("--telemetry-exporter",
+                        choices=["console", "otlp"], default=None,
+                        help="eksporter telemetrii: console "
+                             "(lokalny, domyślny) albo otlp "
+                             "(sieciowy, tylko z endpointem "
+                             "podanym przez Ciebie)")
+    parser.add_argument("--telemetry-endpoint",
+                        help="endpoint OTLP podany przez Ciebie, "
+                             "np. http://127.0.0.1:4318; bez niego "
+                             "telemetria nic nie wysyła po sieci")
     parser.add_argument("--voice-delivery",
                         choices=["headphones", "v2k"],
                         default="headphones",
@@ -3996,6 +4081,12 @@ def main(argv: list[str] | None = None) -> int:
             return None
         return int(value) if value.isdigit() else value
 
+    telemetry = configure_telemetry(
+        enabled=True if args.telemetry else None,
+        exporter=args.telemetry_exporter,
+        endpoint=args.telemetry_endpoint)
+    if telemetry.enabled:
+        print(f"Telemetria: {telemetry.reason}.")
     redis_signaling = None
     if args.redis_url:
         from redis_signaling import RedisSignaling
@@ -4034,6 +4125,7 @@ def main(argv: list[str] | None = None) -> int:
             redis_signaling=redis_signaling,
             asr_engine=args.asr_engine or ("vosk" if args.asr else None),
             voice_isolator=args.voice_isolator,
+            telemetry=telemetry,
         )
     except (PermissionError, ValueError) as exc:
         raise SystemExit(str(exc)) from exc

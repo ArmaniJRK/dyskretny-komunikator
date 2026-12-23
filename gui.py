@@ -31,6 +31,7 @@ from communicator import (
     command_help_text, parse_thought_command, rms_level,
     SAMPLES_PER_FRAME, USER_ALL, USER_NOONE,
 )
+from telemetry import configure_telemetry
 
 PAGE = """<!DOCTYPE html>
 <html lang="pl"><head><meta charset="utf-8">
@@ -87,6 +88,23 @@ input{width:100%;box-sizing:border-box;font-size:17px;padding:14px;
 <button class="big" onclick="sendCmd()">Wyślij komendę</button>
 <div id="log"></div></section>
 <script>
+// Telemetria OpenTelemetry (js/telemetry.js): domyślnie wyłączona,
+// moduł ładuje się tylko z parametrem ?telemetry=1 w adresie.
+// Zdarzenia niosą tylko typ i wynik — bez treści i bez kontaktów.
+window.__telemetry = null;
+if(new URLSearchParams(location.search).get('telemetry')==='1'){
+  import('/telemetry.js')
+    .then(m=>m.initTelemetryFromLocation())
+    .then(t=>{window.__telemetry=t;})
+    .catch(()=>{});
+}
+function trecord(event, outcome, attrs){
+  if(window.__telemetry) window.__telemetry.record(event, outcome, attrs||{});
+}
+function lengthBucket(n){
+  return n<=0?'0':n<=10?'1-10':n<=50?'11-50':n<=200?'51-200':
+    n<=1000?'201-1000':'1000+';
+}
 async function api(path, body){
   const r = await fetch(path, body ? {method:'POST',
     headers:{'Content-Type':'application/json'},
@@ -94,11 +112,17 @@ async function api(path, body){
   return r.json();
 }
 function log(t){document.getElementById('log').textContent=t;}
-async function act(a){const s=await api('/api/action',{action:a});
+async function act(a){
+  trecord({accept:'call.accept',reject:'call.reject',end:'call.end'}[a]
+    ||'gui.action', 'ok');
+  const s=await api('/api/action',{action:a});
   if(s.message)log(s.message); refresh(s);}
-async function call(id){const s=await api('/api/action',
+async function call(id){trecord('call.initiate','ringing');
+  const s=await api('/api/action',
   {action:'call',user_id:id}); if(s.message)log(s.message); refresh(s);}
 async function sendMsg(){const i=document.getElementById('msg');
+  trecord('message.text','sent',{direction:'out',
+    length_bucket:lengthBucket(i.value.length)});
   const s=await api('/api/message',{text:i.value}); i.value='';
   if(s.message)log(s.message); refresh(s);}
 async function chatWith(id){const s=await api('/api/action',
@@ -166,7 +190,8 @@ class GuiBackend:
 
     def __init__(self, book: AddressBook, *, book_path=None,
                  passphrase: str | None = None, listen_port: int = 5005,
-                 dnd: bool = False, session_factory=None):
+                 dnd: bool = False, session_factory=None,
+                 telemetry=None):
         self.book = book
         self.book_path = book_path
         self.passphrase = passphrase
@@ -176,13 +201,15 @@ class GuiBackend:
         self.book_mode = BookMode()
         self.audio_note = "audio: sesja jeszcze nieutworzona"
         self._lock = threading.RLock()
+        self.telemetry = telemetry
         self._session_factory = session_factory or self._make_session
 
     def _make_session(self, user_id: str) -> Communicator:
         return Communicator(
             address_book=self.book, peer_user_id=user_id,
             listen_port=self.listen_port, passphrase=self.passphrase,
-            dnd=self.dnd, address_book_path=self.book_path)
+            dnd=self.dnd, address_book_path=self.book_path,
+            telemetry=self.telemetry)
 
     def ensure_session(self, user_id: str) -> Communicator:
         """Sesja tylko dla friend+enabled; require_friend w
@@ -537,6 +564,14 @@ def make_handler(backend: GuiBackend):
                     self.wfile.write(data)
                 else:
                     self._send(404, "{}", "application/json")
+            elif self.path == "/telemetry.js":
+                module = (pathlib.Path(__file__).with_name("js")
+                          / "telemetry.js")
+                if module.exists():
+                    self._send(200, module.read_bytes(),
+                               "text/javascript; charset=utf-8")
+                else:
+                    self._send(404, "{}", "application/json")
             elif self.path == "/api/state":
                 self._send(200, json.dumps(backend.state()),
                            "application/json; charset=utf-8")
@@ -587,13 +622,29 @@ def main(argv=None) -> int:
     parser.add_argument("--passphrase",
                         help="hasło ogólne; lepiej passphrase_env w książce")
     parser.add_argument("--dnd", action="store_true")
+    parser.add_argument("--telemetry", action="store_true",
+                        help="włącz telemetrię OpenTelemetry "
+                             "(domyślnie wyłączona; strona GUI: "
+                             "?telemetry=1)")
+    parser.add_argument("--telemetry-exporter",
+                        choices=["console", "otlp"], default=None,
+                        help="eksporter telemetrii: console albo otlp")
+    parser.add_argument("--telemetry-endpoint",
+                        help="endpoint OTLP podany przez Ciebie")
     args = parser.parse_args(argv)
 
     book_path = Path(args.address_book)
     book = AddressBook.load(book_path)
+    telemetry = configure_telemetry(
+        enabled=True if args.telemetry else None,
+        exporter=args.telemetry_exporter,
+        endpoint=args.telemetry_endpoint)
+    if telemetry.enabled:
+        print(f"Telemetria: {telemetry.reason}.")
     backend = GuiBackend(book, book_path=book_path,
                          passphrase=args.passphrase,
-                         listen_port=args.listen_port, dnd=args.dnd)
+                         listen_port=args.listen_port, dnd=args.dnd,
+                         telemetry=telemetry)
     if args.user:
         backend.ensure_session(args.user)
     server = serve(backend, port=args.port)

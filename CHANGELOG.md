@@ -12,6 +12,23 @@ połączenia przez odbiorcę.
 
 ## 2026-12-23
 
+- **Telemetria OpenTelemetry w Pythonie i JS** (`telemetry.py`,
+  `js/telemetry.js`, `requirements-telemetry.txt`,
+  `js/package.json`): opcjonalna instrumentacja
+  opentelemetry-api/sdk i opentelemetry.js, domyślnie wyłączona,
+  włączana świadomie (`--telemetry` /
+  `COMMUNICATOR_TELEMETRY=1`, strona GUI `?telemetry=1`).
+  Eksporter domyślnie konsolowy (lokalny, bez sieci); OTLP tylko
+  na endpoint podany przez użytkownika. Spany i licznik
+  `communicator.events`: dzwonienie, akceptacja/odrzucenie,
+  rozłączenie, myśl od kolejki do dostarczenia, synteza głosu,
+  kanał sluchawki/v2k/wyciszony, wiadomość tekstowa. Prywatność
+  bezwzględnie: bez treści myśli i wiadomości, próbek głosu,
+  nazw kontaktów, adresów IP i identyfikatorów urządzeń —
+  biała lista atrybutów odrzuca wszystko inne. Bez pakietów
+  komunikator działa jak dotychczas. Testy:
+  `tests/test_telemetry.py`.
+
 - **Myśli jako tekst i kanał głosu odbiorcy V2K/słuchawki**
   (`thought_voice.py`, `voice_delivery.py`): przepływ „użytkownik
   coś myśli → komunikator odbiera myśli w formie tekstowej → w TTS

@@ -742,6 +742,44 @@ sprzętowe, GUI i Android nie są jeszcze przeportowane; lista
 przeportowane/nieprzeportowane jest w
 [`rust/README.md`](rust/README.md).
 
+## Telemetria OpenTelemetry (Python i JS, domyślnie wyłączona)
+
+Opcjonalna instrumentacja OpenTelemetry: w Pythonie moduł
+`telemetry.py`, w stronie GUI moduł `js/telemetry.js`
+(opentelemetry.js, katalog [`js/`](js/README.md)). Komunikator
+działa bez tych bibliotek jak dotychczas — import jest opcjonalny,
+a brak pakietów kończy się tylko komunikatem.
+
+Włączenie jest świadome i domyślnie wyłączone:
+
+```sh
+pip install -r requirements-telemetry.txt   # tylko gdy włączasz
+python communicator.py --telemetry          # eksporter konsolowy, lokalny
+COMMUNICATOR_TELEMETRY=1 python gui.py       # albo zmienna środowiskowa
+# eksporter sieciowy OTLP tylko na Twój endpoint:
+python communicator.py --telemetry --telemetry-exporter otlp \
+    --telemetry-endpoint http://127.0.0.1:4318
+```
+
+Strona GUI: `http://127.0.0.1:8765/?telemetry=1` (konsola
+przeglądarki), a z `telemetryExporter=otlp` i
+`telemetryEndpoint=...` tylko na endpoint podany przez Ciebie.
+Bez parametru strona działa jak dotychczas, także offline.
+
+Zbierane są tylko typy zdarzeń i wyniki jako spany oraz licznik
+`communicator.events`: dzwonienie, akceptacja/odrzucenie,
+rozłączenie, myśl od kolejki do dostarczenia, synteza głosu,
+kanał dostarczenia (sluchawki/v2k/wyciszony), wiadomość
+tekstowa. Zasada prywatności jest bezwzględna: w telemetrii
+**nie ma treści myśli ani wiadomości, próbek głosu, nazw ani
+identyfikatorów kontaktów, adresów IP ani identyfikatorów
+urządzeń** — tylko typ zdarzenia, wynik (ok/odrzucone/timeout),
+kanał, tryb syntezy, źródło myśli, przedział długości tekstu,
+czasy i liczniki. Egzekwuje to biała lista atrybutów w
+`telemetry.py` i `js/telemetry.js`: nieznany klucz albo wartość
+spoza dozwolonego zbioru jest odrzucana, więc treść nie ma jak
+trafić do spana. Sam endpoint bez włączenia niczego nie wysyła.
+
 ## Antyspam: kick za powtarzanie słowa
 
 Program analizuje napisane słowa z wiadomości `powiedz` (oraz słowa

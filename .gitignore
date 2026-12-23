@@ -19,3 +19,6 @@ pairing_key.json
 
 # Build portu Rust
 rust/target/
+
+# Telemetria JS (js/): zależności npm
+node_modules/

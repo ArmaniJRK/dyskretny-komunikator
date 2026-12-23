@@ -12,6 +12,22 @@ call.
 
 ## 2026-12-23
 
+- **OpenTelemetry telemetry in Python and JS** (`telemetry.py`,
+  `js/telemetry.js`, `requirements-telemetry.txt`,
+  `js/package.json`): optional opentelemetry-api/sdk and
+  opentelemetry.js instrumentation, off by default, enabled
+  deliberately (`--telemetry` / `COMMUNICATOR_TELEMETRY=1`, GUI
+  page `?telemetry=1`). Console exporter by default (local, no
+  network); OTLP only to an endpoint provided by the user.
+  Spans and the `communicator.events` counter: calling,
+  accept/reject, disconnect, a thought from queue to delivery,
+  voice synthesis, headphones/v2k/muted channel, text messages.
+  Privacy is absolute: no thought or message content, voice
+  samples, contact names, IP addresses or device identifiers —
+  an attribute whitelist drops everything else. Without the
+  packages the communicator works as before. Tests:
+  `tests/test_telemetry.py`.
+
 - **Thoughts as text and the receiver's V2K/headphones voice
   channel** (`thought_voice.py`, `voice_delivery.py`): the flow
   "the user thinks something → the communicator receives the
