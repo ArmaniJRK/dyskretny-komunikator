@@ -185,12 +185,14 @@ class ThoughtDelivery:
     status: str
     text: str
     peer_id: str
-    mode: str | None = None      # cloned_voice / system_tts / text
+    mode: str | None = None      # cloned_voice / piper_cloned_voice / system_tts / text
     reason: str | None = None
 
 
 # deliver(text) wypowiada myśl w zaakceptowanym połączeniu i zwraca
-# tryb: "cloned_voice" (sklonowany głos nadawcy), "system_tts"
+# tryb: "cloned_voice" (sklonowany głos nadawcy), "piper_cloned_voice"
+# (lokalny Piper offline, model sklonowanego głosu nadawcy),
+# "system_tts"
 # (tekst, który odbiorca usłyszy głosem systemowym) albo "text".
 DeliverThought = Callable[[str], str]
 

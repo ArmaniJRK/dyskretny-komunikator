@@ -76,6 +76,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
 from opus_codec import OpusCodec
+from piper_tts import PiperError, PiperTTS
 from telemetry import Telemetry, configure_telemetry, get_telemetry
 from telemetry import length_bucket as telemetry_length_bucket
 from voice_delivery import (
@@ -138,6 +139,8 @@ CONTROL_TYPES = {"invite", "ringing", "accept", "reject", "busy", "end",
                  "message", "text", "text_ack"}
 MAX_TEXT_MESSAGE_CHARS = 1000
 SAMPLE_RATE = 16_000     # Hz; dla mowy to rozsądny kompromis
+# Wybór backendu TTS dla myśli/powiedz (--tts / COMMUNICATOR_TTS).
+TTS_CHOICES = ("auto", "piper", "system")
 CHANNELS = 1             # mono
 FRAME_MS = 20            # jedna ramka co 20 ms
 SAMPLES_PER_FRAME = SAMPLE_RATE * FRAME_MS // 1000       # 320 próbek
@@ -178,6 +181,11 @@ class ChannelConfig:
     # głośnik, działa dziś) albo "v2k" (interfejs pod przyszły
     # backend; bez backendu fallback na słuchawki).
     voice_delivery: str = CHANNEL_HEADPHONES
+    # Backend syntezy myśli/powiedz: "auto" (lokalny Piper
+    # z modelem sklonowanego głosu nadawcy -> Fish Audio ->
+    # TTS systemowy -> tekst), "piper" (tylko Piper-klon, bez
+    # chmury) albo "system" (tylko tekst + TTS systemowy).
+    tts: str = "auto"
 
 
 @dataclass(frozen=True)
@@ -2007,6 +2015,8 @@ class Communicator:
                  voice_isolator: bool = False,
                  voice_delivery: str | None = None,
                  v2k_backend=None,
+                 tts: str | None = None,
+                 piper_tts=None,
                  telemetry: Telemetry | None = None) -> None:
         self.address_book = address_book
         self.address_book_path = address_book_path
@@ -2075,6 +2085,22 @@ class Communicator:
         self.voice_samples_dir = voice_samples_dir
         self.sample_seconds = sample_seconds
         self.fish_voice = FishAudioVoice()
+        # Backend TTS myśli/powiedz: parametr > zmienna
+        # COMMUNICATOR_TTS > konfiguracja kanału (domyślnie auto).
+        self.tts_choice = (tts or os.environ.get("COMMUNICATOR_TTS")
+                           or self.config.tts or "auto").lower()
+        if self.tts_choice not in TTS_CHOICES:
+            raise ValueError(
+                f"Nieznany backend TTS: {self.tts_choice!r} "
+                "(auto, piper albo system).")
+        # Piper (piper_tts.py): lokalny TTS offline z modelem
+        # SKLONOWANEGO głosu nadawcy (prywatny plik .onnx
+        # użytkownika, nigdy w repo/paczkach). Bez binarki albo
+        # modelu backend jest niedostępny i tor spada na Fish
+        # Audio / TTS systemowy / tekst; nic nie jest pobierane
+        # z sieci ani od innych użytkowników.
+        self.piper_tts = piper_tts if piper_tts is not None \
+            else PiperTTS.from_env()
         # Przepływ myśli (thought_voice.py): tekst ze źródła myśli
         # czeka w kolejce do akceptacji połączenia, potem jest
         # wypowiadany domyślnym głosem nadawcy. Prototyp nie czyta
@@ -2448,18 +2474,41 @@ class Communicator:
         """
         Wypowiada tekst w zaakceptowanym połączeniu; zwraca tryb.
 
-        Kolejność: sklonowany domyślny głos nadawcy (synteza lokalnie
-        u nadawcy przez Fish Audio, próbka głosu nie leci do
-        odbiorcy) -> tekst, który odbiorca usłyszy systemowym TTS
-        (a bez TTS zobaczy jako tekst). Gdy synteza głosem się nie
-        uda, tekst leci jako fallback, o ile połączenie trwa.
-        Wywołujący sprawdza wcześniej akceptację i antyspam.
+        Kolejność w trybie auto: lokalny Piper z modelem
+        SKLONOWANEGO głosu nadawcy (offline, prywatnie, bez
+        chmury; model to prywatny plik .onnx użytkownika) ->
+        Fish Audio (klon w chmurze z jednorazowej próbki,
+        próbka nie leci do odbiorcy) -> tekst, który odbiorca
+        usłyszy systemowym TTS (a bez TTS zobaczy jako tekst).
+        --tts piper pomija chmurę, --tts system pomija Piper
+        i Fish. Gdy synteza głosem się nie uda, tekst leci
+        jako fallback, o ile połączenie trwa. Wywołujący
+        sprawdza wcześniej akceptację i antyspam.
         """
         me = self.address_book.self_user
-        voice = load_default_voice(self.voice_samples_dir, me.id)
+        # 1) Piper-klon: pierwszy, bo lokalny i offline.
+        if self.tts_choice in ("auto", "piper") \
+                and self.piper_tts.available:
+            self._send_control("message", self.call.call_id,
+                               text=text, voice="piper")
+            print(f"Ty (sklonowany głos, Piper lokalnie): {text}")
+            threading.Thread(target=self._speak_with_piper,
+                             args=(text,), daemon=True).start()
+            self.telemetry.record(
+                "voice.synthesis", "ok", mode="piper_cloned_voice",
+                length_bucket=telemetry_length_bucket(len(text)))
+            return "piper_cloned_voice"
+        if self.tts_choice == "piper":
+            print(f"Piper niedostępny ({self.piper_tts.reason}); "
+                  "wysyłam tekst, rozmówca usłyszy go głosem "
+                  "systemowym.")
+        # 2) Fish Audio: klon w chmurze z domyślnej próbki.
+        voice = load_default_voice(self.voice_samples_dir, me.id) \
+            if self.tts_choice == "auto" else None
         if voice is not None and self.fish_voice.available:
             call_id = self.call.call_id
-            self._send_control("message", call_id, text=text, voice=True)
+            self._send_control("message", call_id, text=text,
+                               voice="cloned")
             print(f"Ty (domyślny głos {voice.label}): {text}")
             threading.Thread(target=self._speak_with_default_voice,
                              args=(text, voice), daemon=True).start()
@@ -2467,12 +2516,15 @@ class Communicator:
                 "voice.synthesis", "ok", mode="cloned_voice",
                 length_bucket=telemetry_length_bucket(len(text)))
             return "cloned_voice"
-        if voice is None:
-            print("Nie masz jeszcze domyślnego głosu. Nagraj go raz "
-                  "komendą: nagraj probke glosu")
-        elif not self.fish_voice.available:
-            print("Brak klucza Fish Audio (FISH_API_KEY); wysyłam tekst, "
-                  "rozmówca usłyszy go głosem systemowym.")
+        if self.tts_choice == "auto":
+            if voice is None:
+                print("Nie masz jeszcze domyślnego głosu. Nagraj "
+                      "go raz komendą: nagraj probke glosu")
+            elif not self.fish_voice.available:
+                print("Brak klucza Fish Audio (FISH_API_KEY); "
+                      "wysyłam tekst, rozmówca usłyszy go głosem "
+                      "systemowym.")
+        # 3) Tekst + TTS systemowy odbiorcy (bez TTS: sam tekst).
         self._send_control("message", self.call.call_id, text=text)
         print(f"Ty (tekst/TTS): {text}")
         self.telemetry.record(
@@ -2563,19 +2615,38 @@ class Communicator:
                   f"({reason}); nie zostały wysłane.")
 
     def _speak_with_default_voice(self, text: str, voice) -> None:
-        """Syntezuje zdanie domyślnym głosem i nadaje ramki PCM."""
+        """Syntezuje zdanie domyślnym głosem (Fish) i nadaje PCM."""
+        self._speak_synthesized(
+            text, mode="cloned_voice",
+            synthesize=lambda: self.fish_voice.synthesize_pcm16(
+                text, voice, sample_rate=self.config.sample_rate))
+
+    def _speak_with_piper(self, text: str) -> None:
+        """Syntezuje zdanie Piperem (model sklonowanego głosu
+        nadawcy, lokalnie offline) i nadaje ramki PCM."""
+        self._speak_synthesized(
+            text, mode="piper_cloned_voice",
+            synthesize=lambda: self.piper_tts.synthesize_pcm16(
+                text, sample_rate=self.config.sample_rate))
+
+    def _speak_synthesized(self, text: str, *, mode: str,
+                           synthesize) -> None:
+        """Wspólny tor syntezy głosem nadawcy: PCM -> ramki UDP.
+
+        Błąd syntezy (Fish albo Piper) nie wywraca połączenia:
+        kończy się fallbackiem na tekst, który odbiorca
+        usłyszy TTS systemowym albo zobaczy jako tekst, o ile
+        połączenie trwa.
+        """
         try:
             with self.telemetry.span(
-                    "voice.synthesis", mode="cloned_voice",
+                    "voice.synthesis", mode=mode,
                     length_bucket=telemetry_length_bucket(len(text))):
-                pcm = self.fish_voice.synthesize_pcm16(
-                    text, voice, sample_rate=self.config.sample_rate)
-        except ValueError as exc:
+                pcm = synthesize()
+        except (ValueError, PiperError) as exc:
             self.telemetry.record(
                 "voice.synthesis", "fallback", mode="system_tts")
-            print(f"\nSynteza domyślnym głosem nieudana: {exc}")
-            # Fallback końcowy: tekst (odbiorca usłyszy TTS
-            # systemowy albo zobaczy tekst), jeśli połączenie trwa.
+            print(f"\nSynteza głosem nieudana: {exc}")
             if self.call.audio_allowed and self.call.call_id:
                 self._send_control("message", self.call.call_id,
                                    text=text)
@@ -2713,8 +2784,11 @@ class Communicator:
                 if verdict.is_spam:
                     self.kick_peer_for_spam(verdict)
                 elif text:
-                    spoken = bool(message.get("voice"))
-                    label = ("domyślny głos" if spoken else "tekst/TTS")
+                    spoken = message.get("voice")
+                    label = {"piper": "sklonowany głos (Piper)",
+                             "cloned": "domyślny głos",
+                             True: "domyślny głos"}.get(
+                                 spoken, "tekst/TTS")
                     print(f"\n{self.peer_user.display_name} "
                           f"({label}): {text}")
                     if self.voice_announcement and not spoken \
@@ -3617,6 +3691,25 @@ def main(argv: list[str] | None = None) -> int:
                         help="endpoint OTLP podany przez Ciebie, "
                              "np. http://127.0.0.1:4318; bez niego "
                              "telemetria nic nie wysyła po sieci")
+    parser.add_argument("--tts", choices=list(TTS_CHOICES),
+                        default=None,
+                        help="backend syntezy myśli/powiedz: auto "
+                             "(lokalny Piper z modelem "
+                             "sklonowanego głosu -> Fish Audio -> "
+                             "TTS systemowy -> tekst, domyślnie), "
+                             "piper (tylko Piper-klon, bez chmury) "
+                             "albo system (tylko tekst + TTS "
+                             "systemowy); też COMMUNICATOR_TTS")
+    parser.add_argument("--piper-bin",
+                        help="ścieżka binarki piper (domyślnie: "
+                             "piper z PATH albo "
+                             "COMMUNICATOR_PIPER_BIN)")
+    parser.add_argument("--piper-model",
+                        help="ścieżka prywatnego modelu "
+                             "sklonowanego głosu Pipera .onnx "
+                             "(obok ma leżeć .onnx.json); też "
+                             "COMMUNICATOR_PIPER_MODEL. Model "
+                             "nigdy nie trafia do repo/paczek")
     parser.add_argument("--voice-delivery",
                         choices=["headphones", "v2k"],
                         default="headphones",
@@ -4126,9 +4219,20 @@ def main(argv: list[str] | None = None) -> int:
             asr_engine=args.asr_engine or ("vosk" if args.asr else None),
             voice_isolator=args.voice_isolator,
             telemetry=telemetry,
+            tts=args.tts,
+            piper_tts=PiperTTS.from_env(
+                binary=args.piper_bin, model=args.piper_model)
+            if (args.piper_bin or args.piper_model) else None,
         )
     except (PermissionError, ValueError) as exc:
         raise SystemExit(str(exc)) from exc
+    if communicator.tts_choice == "piper" \
+            and not communicator.piper_tts.available:
+        print(f"Piper niedostępny: {communicator.piper_tts.reason}. "
+              "Myśli/powiedz pójdą tekstem z TTS systemowym.")
+    elif communicator.piper_tts.available:
+        print("Piper: model sklonowanego głosu gotowy "
+              "(synteza lokalna, offline).")
     if args.user.lower() == USER_ALL:
         # Wszyscy: kolejka pozostałych znajomych po pierwszym.
         communicator.call_queue = [user.id for user in selection[1:]]

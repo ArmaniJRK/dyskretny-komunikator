@@ -22,3 +22,11 @@ rust/target/
 
 # Telemetria JS (js/): zależności npm
 node_modules/
+
+# Modele głosu Pipera (sklonowany głos użytkownika, dane
+# biometryczne) — NIGDY w repo ani paczkach
+*.onnx
+*.onnx.json
+voice_models/
+piper_models/
+models/

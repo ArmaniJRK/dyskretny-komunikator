@@ -191,7 +191,8 @@ class GuiBackend:
     def __init__(self, book: AddressBook, *, book_path=None,
                  passphrase: str | None = None, listen_port: int = 5005,
                  dnd: bool = False, session_factory=None,
-                 telemetry=None):
+                 telemetry=None, tts: str | None = None,
+                 piper_tts=None):
         self.book = book
         self.book_path = book_path
         self.passphrase = passphrase
@@ -202,6 +203,8 @@ class GuiBackend:
         self.audio_note = "audio: sesja jeszcze nieutworzona"
         self._lock = threading.RLock()
         self.telemetry = telemetry
+        self.tts = tts
+        self.piper_tts = piper_tts
         self._session_factory = session_factory or self._make_session
 
     def _make_session(self, user_id: str) -> Communicator:
@@ -209,7 +212,8 @@ class GuiBackend:
             address_book=self.book, peer_user_id=user_id,
             listen_port=self.listen_port, passphrase=self.passphrase,
             dnd=self.dnd, address_book_path=self.book_path,
-            telemetry=self.telemetry)
+            telemetry=self.telemetry, tts=self.tts,
+            piper_tts=self.piper_tts)
 
     def ensure_session(self, user_id: str) -> Communicator:
         """Sesja tylko dla friend+enabled; require_friend w
@@ -525,6 +529,11 @@ class GuiBackend:
                      "thoughts_queued":
                          session.thought_pipeline.pending}
                     if session else None),
+                "tts": (
+                    {"choice": session.tts_choice,
+                     "piper_available":
+                         session.piper_tts.available}
+                    if session else None),
                 "book_mode": self.book_mode.in_book,
                 "peer": ({"id": session.peer_user.id,
                           "display_name":
@@ -631,6 +640,16 @@ def main(argv=None) -> int:
                         help="eksporter telemetrii: console albo otlp")
     parser.add_argument("--telemetry-endpoint",
                         help="endpoint OTLP podany przez Ciebie")
+    parser.add_argument("--tts", choices=["auto", "piper", "system"],
+                        default=None,
+                        help="backend syntezy myśli/powiedz: auto "
+                             "(Piper-klon -> Fish -> system), "
+                             "piper albo system")
+    parser.add_argument("--piper-bin",
+                        help="ścieżka binarki piper")
+    parser.add_argument("--piper-model",
+                        help="ścieżka prywatnego modelu "
+                             "sklonowanego głosu Pipera .onnx")
     args = parser.parse_args(argv)
 
     book_path = Path(args.address_book)
@@ -641,10 +660,14 @@ def main(argv=None) -> int:
         endpoint=args.telemetry_endpoint)
     if telemetry.enabled:
         print(f"Telemetria: {telemetry.reason}.")
-    backend = GuiBackend(book, book_path=book_path,
-                         passphrase=args.passphrase,
-                         listen_port=args.listen_port, dnd=args.dnd,
-                         telemetry=telemetry)
+    from piper_tts import PiperTTS
+    backend = GuiBackend(
+        book, book_path=book_path, passphrase=args.passphrase,
+        listen_port=args.listen_port, dnd=args.dnd,
+        telemetry=telemetry, tts=args.tts,
+        piper_tts=PiperTTS.from_env(binary=args.piper_bin,
+                                    model=args.piper_model)
+        if (args.piper_bin or args.piper_model) else None)
     if args.user:
         backend.ensure_session(args.user)
     server = serve(backend, port=args.port)

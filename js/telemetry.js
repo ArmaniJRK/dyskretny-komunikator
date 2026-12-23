@@ -27,7 +27,7 @@ const ALLOWED_STRING_VALUES = {
     'spam', 'muted', 'unmuted', 'selected', 'unavailable',
   ]),
   channel: new Set(['headphones', 'v2k']),
-  mode: new Set(['cloned_voice', 'system_tts', 'text']),
+  mode: new Set(['cloned_voice', 'piper_cloned_voice', 'system_tts', 'text']),
   source: new Set(['typed', 'file', 'external']),
   direction: new Set(['out', 'in', 'local']),
   length_bucket: new Set(['0', '1-10', '11-50', '51-200', '201-1000', '1000+']),

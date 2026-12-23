@@ -676,6 +676,80 @@ Zasady zgody bez zmian: klonujemy wyłącznie własną próbkę użytkownika,
 nagraną przez niego samego na jego urządzeniu. phoonnx nie jest jeszcze
 podpięty pod komunikator — to notatka do ewentualnej integracji.
 
+## Piper TTS: model sklonowanego głosu, synteza lokalna
+
+Tak, Piper przydaje się do tego kodu — jako **pierwszy tor
+syntezy myśli i `powiedz`**, bo modelem Pipera jest
+**sklonowany głos nadawcy**: prywatny plik `.onnx` +
+`.onnx.json` wytrenowany z własnej próbki/nagrań użytkownika,
+za jego zgodą, zgodnie z zasadą niezmiennej domyślnej próbki.
+Synteza odbywa się lokalnie u nadawcy, offline i prywatnie,
+bez chmury i bez klucza API; do odbiorcy leci gotowe audio
+zaszyfrowanym kanałem, jak przy Fish Audio. Moduł:
+`piper_tts.py`.
+
+Kolejność syntezy (`--tts`, domyślnie `auto`, też zmienna
+`COMMUNICATOR_TTS`):
+
+1. **Piper-klon** — lokalny Piper z modelem sklonowanego
+   głosu nadawcy (offline).
+2. **Fish Audio** — klon w chmurze z jednorazowej próbki.
+3. **TTS systemowy** — tekst, który odbiorca usłyszy głosem
+   systemowym (espeak-ng/say/SAPI).
+4. **Sam tekst**, gdy nie ma żadnego TTS.
+
+`--tts piper` pomija chmurę (Piper, potem system/tekst),
+`--tts system` pomija Piper i Fish. Błąd albo timeout Pipera
+kończy się fallbackiem, nie wywrotką połączenia. Reguły bez
+zmian: tylko znajomy z książki, audio dopiero po akceptacji,
+kanał odbiorcy wyłączalny. Telemetria widzi tryb
+`piper_cloned_voice`, bez treści tekstu.
+
+Model głosu jest **prywatny** (dane biometryczne jak próbka):
+nigdy w repo, zipie ani paczkach, ścieżka tylko
+w konfiguracji użytkownika. `.gitignore` obejmuje `*.onnx`,
+`*.onnx.json` i katalogi `voice_models/`, `piper_models/`,
+`models/`. Każdy użytkownik ma własny model ze swojej
+próbki; model innego użytkownika nie jest pobierany ani
+używany. Kod niczego nie pobiera z sieci.
+
+Konfiguracja (flagi albo zmienne środowiskowe):
+
+```sh
+pip install -r requirements-piper.txt   # opcjonalnie: piper-tts
+export COMMUNICATOR_PIPER_MODEL=$HOME/voice_models/armani-klon.onnx
+python communicator.py --user bakita --tts auto
+# albo: --piper-model ~/voice_models/armani-klon.onnx
+# binarka spoza PATH: --piper-bin /sciezka/piper
+#                     albo COMMUNICATOR_PIPER_BIN
+```
+
+Bez binarki albo bez modelu backend jest niedostępny
+i komunikator działa jak dotychczas (Fish/system/tekst).
+
+Uczciwe ograniczenie — **trening modelu**: ten kod przyjmuje
+gotowy model Pipera i syntetyzuje nim lokalnie. Samo
+wytrenowanie modelu (piper-train) nie dzieje się w tym kodzie
+i **nie jest jedną próbką 20 s** jak instant cloning
+w Fish Audio. Realnie trzeba: własnych nagrań głosu
+z transkrypcjami (zestaw treningowy, nie jedna próbka),
+treningu poza telefonem (komputer/GPU, projekt
+OHF-Voice/piper1-gpl, dawniej rhasspy/piper) i wgrania wyniku
+`.onnx` + `.onnx.json` lokalnie na urządzenie. Nie obiecujemy
+jakości klonu ani treningu na telefonie (G54). Gotowy polski
+model z katalogu (np. `pl_PL-gosia-medium` albo
+`pl_PL-darkman-medium` z repozytorium `rhasspy/piper-voices`
+na Hugging Face) nadaje się tylko do **testów toru**
+i wyraźnie **nie jest sklonowanym głosem użytkownika**.
+
+Instalacja Pipera: pakiet PyPI `piper-tts`
+(`requirements-piper.txt`, wersja 1.9.2; koła na
+Windows/macOS/Linux glibc, brak koła na Androida/Termuxa)
+albo binarka z projektu Piper. Na telefonie w Termuxie
+backend zadziała tylko z binarką zbudowaną pod to
+środowisko; bez niej tor spada na Fish/system/tekst —
+to nie jest przetestowane na G54.
+
 ## Myśli jako tekst i kanał głosu odbiorcy (V2K / słuchawki)
 
 Przepływ opisany przez Armaniego: użytkownik coś myśli, komunikator
@@ -701,11 +775,13 @@ Jak to działa w kodzie (`thought_voice.py`, `voice_delivery.py`):
    120 s) na odebranie połączenia przez odbiorcę. Przed
    akceptacją nie płynie żadne audio; odrzucenie, rozłączenie
    albo timeout czyszczą kolejkę i myśli nie są wysyłane.
-4. **Głos nadawcy**: po akceptacji tekst jest syntezowany lokalnie
-   u nadawcy jego domyślnym, sklonowanym głosem (Fish Audio, tylko
-   własna próbka za zgodą; próbka nigdy nie leci do odbiorcy).
-   Fallback: tekst, który odbiorca usłyszy systemowym TTS, a bez
-   TTS zobaczy jako tekst. Błąd syntezy też kończy się tekstem.
+4. **Głos nadawcy**: po akceptacji tekst jest syntezowany
+   sklonowanym głosem nadawcy, w kolejności: lokalny Piper
+   z modelem sklonowanego głosu (offline, patrz sekcja Piper
+   TTS) -> Fish Audio (tylko własna próbka za zgodą; próbka
+   nigdy nie leci do odbiorcy) -> tekst, który odbiorca
+   usłyszy systemowym TTS, a bez TTS zobaczy jako tekst.
+   Błąd syntezy też kończy się tekstem.
 5. **Kanał odbiorcy** (`VoiceDeliveryChannel`): głos dociera do
    odbiorcy kanałem V2K (voice-to-skull) lub podobnie działającym
    systemem albo słuchawkami/głośnikiem. Wybór kanału to

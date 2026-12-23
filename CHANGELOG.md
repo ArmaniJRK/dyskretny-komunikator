@@ -12,6 +12,30 @@ połączenia przez odbiorcę.
 
 ## 2026-12-23
 
+- **Piper TTS z modelem sklonowanego głosu** (`piper_tts.py`,
+  `requirements-piper.txt`): lokalny backend syntezy myśli
+  i `powiedz`, w którym modelem Pipera (`.onnx` + `.onnx.json`)
+  jest sklonowany głos nadawcy z własnej próbki/nagrań za zgodą.
+  Kolejność w trybie `auto`: Piper-klon (offline, prywatnie,
+  bez chmury) -> Fish Audio -> TTS systemowy -> tekst;
+  `--tts piper|system|auto` (też `COMMUNICATOR_TTS`), ścieżki
+  `--piper-bin`/`--piper-model` albo
+  `COMMUNICATOR_PIPER_BIN`/`COMMUNICATOR_PIPER_MODEL`.
+  Model głosu jest prywatny: nigdy w repo, zipie ani paczkach
+  (`.gitignore`: `*.onnx`, `*.onnx.json`, `voice_models/`),
+  model innego użytkownika nie jest pobierany ani używany,
+  kod nic nie ściąga z sieci. Bez binarki/modelu backend jest
+  niedostępny i tor działa jak dotychczas; błąd/timeout
+  Pipera kończy się fallbackiem. Telemetria: tryb
+  `piper_cloned_voice`, bez treści. Uczciwie: kod przyjmuje
+  gotowy model i syntetyzuje nim lokalnie; trening modelu
+  (piper-train, własne nagrania z transkrypcjami, poza
+  telefonem) nie dzieje się w tym kodzie i nie jest jedną
+  próbką 20 s jak Fish Audio. Gotowy polski model z katalogu
+  (`rhasspy/piper-voices`) tylko do testów toru, nie jest
+  sklonowanym głosem. Testy: `tests/test_piper_tts.py`
+  (fałszywa binarka i atrapa modelu, bez sieci).
+
 - **Telemetria OpenTelemetry w Pythonie i JS** (`telemetry.py`,
   `js/telemetry.js`, `requirements-telemetry.txt`,
   `js/package.json`): opcjonalna instrumentacja

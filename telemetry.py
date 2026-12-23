@@ -61,7 +61,8 @@ _ALLOWED_STRING_VALUES: dict[str, frozenset[str]] = {
         "spam", "muted", "unmuted", "selected", "unavailable",
     }),
     "channel": frozenset({"headphones", "v2k"}),
-    "mode": frozenset({"cloned_voice", "system_tts", "text"}),
+    "mode": frozenset({"cloned_voice", "piper_cloned_voice", "system_tts",
+                       "text"}),
     "source": frozenset({"typed", "file", "external"}),
     "direction": frozenset({"out", "in", "local"}),
     "length_bucket": frozenset({

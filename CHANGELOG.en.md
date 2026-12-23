@@ -12,6 +12,31 @@ call.
 
 ## 2026-12-23
 
+- **Piper TTS with a cloned-voice model** (`piper_tts.py`,
+  `requirements-piper.txt`): a local synthesis backend for
+  thoughts and `powiedz` where the Piper model (`.onnx` +
+  `.onnx.json`) is the sender's cloned voice from their own
+  sample/recordings with consent. Order in `auto` mode: Piper
+  clone (offline, privately, no cloud) -> Fish Audio ->
+  system TTS -> text; `--tts piper|system|auto` (also
+  `COMMUNICATOR_TTS`), paths via `--piper-bin`/`--piper-model`
+  or `COMMUNICATOR_PIPER_BIN`/`COMMUNICATOR_PIPER_MODEL`. The
+  voice model is private: never in the repo, the zip or any
+  package (`.gitignore`: `*.onnx`, `*.onnx.json`,
+  `voice_models/`), another user's model is never downloaded
+  or used, and the code downloads nothing. Without the binary
+  or model the backend is unavailable and the path works as
+  before; a Piper error/timeout ends in a fallback. Telemetry:
+  the `piper_cloned_voice` mode, without content. Honestly:
+  the code accepts a ready model and synthesizes with it
+  locally; training the model (piper-train, your own
+  recordings with transcripts, off the phone) does not happen
+  in this code and is not a single 20 s sample like Fish
+  Audio. A ready Polish catalog model (`rhasspy/piper-voices`)
+  is only for testing the path and is not a cloned voice.
+  Tests: `tests/test_piper_tts.py` (fake binary and a dummy
+  model, no network).
+
 - **OpenTelemetry telemetry in Python and JS** (`telemetry.py`,
   `js/telemetry.js`, `requirements-telemetry.txt`,
   `js/package.json`): optional opentelemetry-api/sdk and

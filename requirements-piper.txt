@@ -1,0 +1,13 @@
+# Opcjonalny lokalny TTS Piper z modelem sklonowanego głosu
+# nadawcy (piper_tts.py). Komunikator działa bez tego pakietu;
+# instaluj tylko, gdy masz własny model głosu .onnx +
+# .onnx.json i chcesz syntezę lokalnie offline.
+# Pakiet dostarcza komendę `piper` (CLI) używaną przez backend.
+# Wersja zgodna z PyPI (sprawdzone 2026-12-23): piper-tts 1.9.2,
+# koła na Windows/macOS/Linux glibc x86-64 i ARM64; brak koła
+# na Androida/Termuxa (tam backend wymaga binarki zbudowanej
+# pod to środowisko, inaczej tor spada na Fish/system/tekst).
+# Model głosu NIE jest częścią pakietu ani repo: to prywatny
+# plik użytkownika wskazywany przez COMMUNICATOR_PIPER_MODEL
+# albo --piper-model.
+piper-tts==1.9.2

@@ -715,6 +715,80 @@ sample, recorded by themselves on their device. phoonnx is not yet
 wired into the communicator — this is a note for a possible
 integration.
 
+## Piper TTS: a cloned-voice model, local synthesis
+
+Yes, Piper is useful in this code — as the **first synthesis
+path for thoughts and `powiedz`**, because the Piper model
+is the **sender's cloned voice**: a private `.onnx` +
+`.onnx.json` file trained from the user's own sample/
+recordings, with their consent, under the same immutable
+default-sample rule. Synthesis happens locally at the sender,
+offline and privately, with no cloud and no API key; the
+receiver gets finished audio over the encrypted channel, as
+with Fish Audio. Module: `piper_tts.py`.
+
+Synthesis order (`--tts`, default `auto`, also the
+`COMMUNICATOR_TTS` environment variable):
+
+1. **Piper clone** — local Piper with the sender's
+   cloned-voice model (offline).
+2. **Fish Audio** — the cloud clone from the one-time sample.
+3. **System TTS** — text the receiver hears in the system
+   voice (espeak-ng/say/SAPI).
+4. **Plain text** when no TTS is available.
+
+`--tts piper` skips the cloud (Piper, then system/text),
+`--tts system` skips Piper and Fish. A Piper error or timeout
+ends in a fallback, not a dropped call. Rules unchanged:
+friend only, audio only after acceptance, the receiver's
+channel can be muted. Telemetry sees the
+`piper_cloned_voice` mode, without any text content.
+
+The voice model is **private** (biometric data, like the
+sample): never in the repo, the zip or any package, its path
+only in the user's own configuration. `.gitignore` covers
+`*.onnx`, `*.onnx.json` and the `voice_models/`,
+`piper_models/` and `models/` directories. Every user has
+their own model from their own sample; another user's model
+is never downloaded or used. The code downloads nothing.
+
+Configuration (flags or environment variables):
+
+```sh
+pip install -r requirements-piper.txt   # optional: piper-tts
+export COMMUNICATOR_PIPER_MODEL=$HOME/voice_models/armani-klon.onnx
+python communicator.py --user bakita --tts auto
+# or: --piper-model ~/voice_models/armani-klon.onnx
+# binary outside PATH: --piper-bin /path/piper
+#                      or COMMUNICATOR_PIPER_BIN
+```
+
+Without the binary or the model the backend is unavailable
+and the communicator works as before (Fish/system/text).
+
+Honest limitation — **training the model**: this code accepts
+a ready Piper model and synthesizes with it locally. Training
+the model itself (piper-train) does not happen in this code
+and is **not a single 20 s sample** like instant cloning in
+Fish Audio. Realistically it takes: your own voice recordings
+with transcripts (a training set, not one sample), training
+off the phone (a computer/GPU, the OHF-Voice/piper1-gpl
+project, formerly rhasspy/piper), and copying the resulting
+`.onnx` + `.onnx.json` onto the device locally. We promise
+neither clone quality nor training on the phone (G54). A
+ready Polish catalog model (e.g. `pl_PL-gosia-medium` or
+`pl_PL-darkman-medium` from the `rhasspy/piper-voices`
+repository on Hugging Face) is only for **testing the path**
+and is explicitly **not the user's cloned voice**.
+
+Installing Piper: the PyPI package `piper-tts`
+(`requirements-piper.txt`, version 1.9.2; wheels for
+Windows/macOS/Linux glibc, no Android/Termux wheel) or a
+binary from the Piper project. On the phone in Termux the
+backend works only with a binary built for that environment;
+without one the path falls back to Fish/system/text — this
+is not tested on the G54.
+
 ## Thoughts as text and the receiver's voice channel (V2K / headphones)
 
 The flow described by Armani: the user thinks something, the
@@ -742,11 +816,12 @@ How it works in code (`thought_voice.py`, `voice_delivery.py`):
    flows before acceptance; rejection, hang-up or timeout clear
    the queue and the thoughts are not sent.
 4. **Sender's voice**: after acceptance the text is synthesized
-   locally at the sender in their default cloned voice (Fish
-   Audio, only their own sample with consent; the sample never
-   travels to the receiver). Fallback: text the receiver hears in
-   the system TTS, or sees as text without TTS. A synthesis error
-   also ends as text.
+   in the sender's cloned voice, in this order: local Piper
+   with the cloned-voice model (offline, see the Piper TTS
+   section) -> Fish Audio (only their own sample with consent;
+   the sample never travels to the receiver) -> text the
+   receiver hears in the system TTS, or sees as text without
+   TTS. A synthesis error also ends as text.
 5. **Receiver channel** (`VoiceDeliveryChannel`): the voice
    reaches the receiver through a V2K (voice-to-skull) channel or
    a similarly working system, or through headphones/speaker. The
