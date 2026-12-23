@@ -20,6 +20,22 @@
 //! wyłączone, a `zgoda wylacz` czyści kolejkę myśli bez
 //! cichego wznowienia.
 //!
+//! RTT (`rtt`): tekst na żywo znak po znaku tylko
+//! w zaakceptowanym połączeniu ze znajomym, domyślnie
+//! wyłączony u obu stron; jawne `rtt wlacz` to zgoda na ten
+//! strumień, odbiorca/nadawca wyłącza w każdej chwili,
+//! historia tylko w sesji. Własna implementacja wzorowana
+//! na RFC 4103, nie zgodność z operatorem komórkowym;
+//! chatbot RTT nie dotyczy.
+//!
+//! WebRTC (`webrtc`): interfejs i reguły bez prawdziwego
+//! stosu (bez crates.io nie istnieje): konfiguracja
+//! STUN/TURN tylko od użytkownika (domyślnie pusta lista
+//! ICE, żaden obcy serwer), sygnalizacja SDP/ICE tylko do
+//! znajomego po akceptacji, bramka zgody nadawcy, kanał
+//! odbiorcy, zamknięcie przy `zgoda wylacz`, fałszywy
+//! backend do testów.
+//!
 //! Chatbot (`chatbot`): wyraźnie oznaczony bot (nie człowiek
 //! i nie znajomy, id `chatbot` zarezerwowane w książce),
 //! domyślnie wyłączony, odpowiada tylko na jawne pytanie
@@ -38,6 +54,7 @@ pub mod call;
 pub mod chatbot;
 pub mod commands;
 pub mod network_id;
+pub mod rtt;
 pub mod sender_consent;
 pub mod session;
 pub mod telemetry;
@@ -45,4 +62,5 @@ pub mod thought;
 pub mod transport;
 pub mod voice;
 pub mod voice_delivery;
+pub mod webrtc;
 pub mod xcap;

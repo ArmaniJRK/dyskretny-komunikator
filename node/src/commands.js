@@ -26,6 +26,11 @@
 //   chatbot <tekst>                  pytanie do bota (tylko z
 //                                    inicjatywy użytkownika)
 //   wiadomosc do chatbota <tekst>    to samo co chatbot <tekst>
+//   rtt wlacz|wylacz|status          RTT (tekst na żywo), tylko
+//                                    w zaakceptowanym połączeniu,
+//                                    domyślnie wyłączony u obu stron
+//   rtt <tekst>                      tekst na żywo + newline
+//   rtt                              status RTT
 //   koniec                           wyjście
 //
 // Jawne komendy zadzwon/mysl/wiadomosc są zgodą na tę jedną
@@ -131,6 +136,27 @@ export function parseCommand(text) {
       return { command: 'chatbot', argument: 'disable', text: null };
     }
     return { command: 'chatbot_ask', targetId: 'chatbot', text: rest };
+  }
+
+  if (verb === 'rtt') {
+    // rtt | rtt status — status; rtt wlacz|wylacz — jawne
+    // włączenie/wyłączenie u siebie (tylko dokładna komenda);
+    // rtt <tekst> — tekst na żywo znak po znaku + newline,
+    // treść zachowana w oryginale (też słowo wlacz w zdaniu).
+    const action = normalized[1];
+    if (!action || (['status', 'stan'].includes(action)
+        && tokens.length === 2)) {
+      return { command: 'rtt', argument: 'status', text: null };
+    }
+    if (['wlacz', 'on', 'enable'].includes(action) && tokens.length === 2) {
+      return { command: 'rtt', argument: 'enable', text: null };
+    }
+    if (['wylacz', 'off', 'disable'].includes(action)
+        && tokens.length === 2) {
+      return { command: 'rtt', argument: 'disable', text: null };
+    }
+    const raw = String(text ?? '').trim();
+    return { command: 'rtt_send', text: raw.replace(/^\S+\s+/, '') };
   }
 
   if (['zgoda', 'consent'].includes(verb)) {
@@ -276,6 +302,9 @@ export function helpText() {
     '  chatbot wlacz|wylacz|status   bot (nie człowiek), domyślnie off',
     '  chatbot <tekst>               pytanie do chatbota (bot)',
     '  wiadomosc do chatbota <tekst> to samo co chatbot <tekst>',
+    '  rtt wlacz|wylacz|status       RTT: tekst na żywo, tylko po',
+    '                                akceptacji, domyślnie off u obu',
+    '  rtt <tekst>                   tekst RTT na żywo + newline',
     '  koniec                        wyjście',
   ].join('\n');
 }

@@ -115,6 +115,9 @@ private class Demo {
 
     /** Wykonuje jedną komendę; zwraca false, gdy demo ma się skończyć. */
     fun run(line: String): Boolean {
+        // Zegar sesji z czasu monotonicznego (limit tempa RTT,
+        // timeouty kolejki myśli); testy ustawiają go ręcznie.
+        session.setNow(System.nanoTime() / 1_000_000_000.0)
         val parsed = parseCommand(line)
         when (parsed.command) {
             "quit" -> return false
@@ -282,6 +285,38 @@ private class Demo {
                     }
                     println(consent.statusText())
                 }
+            }
+            "rtt_status" -> println(session.rttStatus().statusText())
+            "rtt_enable" -> {
+                // Jawne włączenie właściciela; przed akceptacją
+                // sesja rzuca wyjątek i nic nie wychodzi.
+                session.setRttEnabled(true)
+                println(
+                    "RTT włączony lokalnie (zgoda na ten strumień). " +
+                        "Czekam, aż rozmówca też włączy RTT.",
+                )
+                // Demo bez drugiej strony: symulacja rtt_state
+                // rozmówcy, jak symulowana akceptacja (odbierz).
+                session.onRttState(true)
+                println("[demo] Rozmówca włączył RTT (symulacja).")
+                println(session.rttStatus().statusText())
+            }
+            "rtt_disable" -> {
+                session.setRttEnabled(false)
+                println(
+                    "RTT wyłączony: strumień zatrzymany, bieżący " +
+                        "tekst i historia wyczyszczone lokalnie.",
+                )
+                println(session.rttStatus().statusText())
+            }
+            "rtt_text" -> {
+                // Tekst na żywo znak po znaku + newline na końcu;
+                // bramki sesji (obie strony, akceptacja, znajomy,
+                // limity) rzucają wyjątek, gdy coś blokuje.
+                session.sendRttText(parsed.text)
+                session.sendRttNewline()
+                println("RTT (na żywo): ${parsed.text}")
+                println(session.rttStatus().statusText())
             }
             "chatbot_status" -> println(chatbot.statusText())
             "chatbot_enable" -> {

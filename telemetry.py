@@ -82,7 +82,7 @@ KNOWN_EVENTS = frozenset({
     "thought.submit", "thought.queued", "thought.delivered",
     "thought.expired", "thought.cleared",
     "voice.synthesis", "voice.channel", "voice.delivery",
-    "message.text", "chatbot.message",
+    "message.text", "chatbot.message", "rtt.frame",
 })
 
 

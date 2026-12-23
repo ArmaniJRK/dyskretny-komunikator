@@ -1,0 +1,10 @@
+# Opcjonalny transport WebRTC (webrtc_transport.py) do rozmów
+# poza LAN, przez NAT. Komunikator działa bez tego pakietu jak
+# dotychczas (UDP/Tor/Redis); instaluj tylko, gdy świadomie
+# włączasz WebRTC. Wersja zgodna z PyPI (2026-12-23).
+aiortc==1.18.0
+# Uwaga: żaden serwer STUN/TURN nie jest domyślny. Adresy podajesz
+# sam, np. COMMUNICATOR_STUN_URL=stun:twoj-serwer:3478 albo
+# COMMUNICATOR_TURN_URL=turn:twoj-serwer:3478 wraz z
+# COMMUNICATOR_TURN_USERNAME i COMMUNICATOR_TURN_CREDENTIAL.
+# Bez nich działają tylko kandydaci host (LAN).

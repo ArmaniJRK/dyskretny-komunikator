@@ -17,8 +17,20 @@
 // oddzwonienie) oraz telemetria sesji wymagają osobnego
 // świadomego włączenia zgody, domyślnie wyłączone; wyłączenie
 // zgody czyści kolejkę myśli i niczego nie wznawia po cichu.
+//
+// RTT (rtt.js, tekst na żywo znak po znaku): tylko w aktywnej
+// sesji ze znajomym po akceptacji, domyślnie wyłączony u obu
+// stron. Jawne włączenie (rtt wlacz / setRttEnabled(true)) jest
+// zgodą nadawcy na ten strumień; automatyczny RTT w tle nie
+// istnieje. Wysyłka tylko gdy localEnabled i peerEnabled,
+// połączenie zaakceptowane i peer friend+enabled; odbiorca
+// i nadawca wyłączają w każdej chwili, wyłączenie czyści
+// bieżący tekst/historię/bufory lokalnie, a rozłączenie,
+// odrzucenie, timeout i zgoda wylacz resetują RTT bez cichego
+// wznowienia. Chatbot RTT nie dotyczy.
 
 import { CallManager, CallState } from './call.js';
+import { RttChannel } from './rtt.js';
 import { SenderConsent } from './sender-consent.js';
 import { Telemetry, lengthBucket } from './telemetry.js';
 import { ThoughtQueue, validateThoughtText } from './thought.js';
@@ -80,12 +92,18 @@ export class Session {
     }
     this.thoughts = new ThoughtQueue();
     this.messages = [];
+    // RTT domyślnie wyłączony u obu stron (rtt.js); włącza go
+    // tylko jawna komenda użytkownika w zaakceptowanym połączeniu.
+    this.rtt = new RttChannel();
     this.now = 0;
     // Wyłączenie zgody (pełne albo kolejki) czyści kolejkę myśli:
-    // nic zakolejkowanego nie wyjdzie później po cichu.
-    this.consent.onDisable(
-      () => this.thoughts.clear('zgoda nadawcy wyłączona'),
-    );
+    // nic zakolejkowanego nie wyjdzie później po cichu. Pełne
+    // wyłączenie (zgoda wylacz) resetuje też RTT i jego historię.
+    this.consent.onDisable((kind) => {
+      const cleared = this.thoughts.clear('zgoda nadawcy wyłączona');
+      if (kind === 'all') this.rtt.reset();
+      return cleared;
+    });
   }
 
   /** Świadome włączenie transmisji automatycznych (zgoda wlacz). */
@@ -95,8 +113,9 @@ export class Session {
 
   /**
    * Wyłączenie transmisji automatycznych (zgoda wylacz): gasi
-   * rodzaje, unieważnia tokeny i czyści kolejkę myśli.
-   * Zwraca {disabled, cleared}.
+   * rodzaje, unieważnia tokeny i czyści kolejkę myśli; pełne
+   * wyłączenie (bez rodzaju) resetuje też RTT i jego historię
+   * sesji, bez cichego wznowienia. Zwraca {disabled, cleared}.
    */
   disableAutomatic(kind = 'all') {
     return this.consent.disable(kind);
@@ -138,6 +157,8 @@ export class Session {
     // Książka mogła się zmienić od utworzenia sesji: reguła
     // friend+enabled obowiązuje przy każdym dzwonieniu.
     this.book.requireFriend(this.peerId);
+    // Nowe połączenie to czysty RTT: nic z poprzedniego nie wraca.
+    this.rtt.reset();
     const callId = this.call.initiate(this.now);
     this.#recordTelemetry('call.initiate', 'ringing');
     this.transport.sendControl({ type: 'invite', callId });
@@ -146,6 +167,9 @@ export class Session {
 
   onInvite(callId) {
     const action = this.call.onInvite(callId, this.now);
+    // Nowe połączenie przychodzące to czysty RTT (duplikat
+    // zaproszenia w trakcie połączenia niczego nie kasuje).
+    if (action === 'ring') this.rtt.reset();
     const reply = {
       ring: 'ringing',
       duplicate: 'ringing',
@@ -176,18 +200,24 @@ export class Session {
     this.#recordTelemetry('call.reject', 'ok');
     this.transport.sendControl({ type: 'reject', callId });
     this.thoughts.clear('połączenie odrzucone');
+    this.rtt.reset();
     return callId;
   }
 
   onReject(callId) {
     if (!this.call.onReject(callId)) return false;
     this.thoughts.clear('połączenie odrzucone przez rozmówcę');
+    this.rtt.reset();
     return true;
   }
 
-  /** Rozłączenie w każdej chwili; czyści kolejkę myśli. */
+  /**
+   * Rozłączenie w każdej chwili; czyści kolejkę myśli oraz RTT
+   * i jego historię sesji (bez cichego wznowienia).
+   */
   endCall() {
     const callId = this.call.end();
+    this.rtt.reset();
     if (callId === null) return null;
     this.#recordTelemetry('call.end', 'ended');
     this.transport.sendControl({ type: 'end', callId });
@@ -199,13 +229,17 @@ export class Session {
     if (!this.call.onRemoteEnd(callId)) return false;
     this.#recordTelemetry('call.remote_end', 'ended');
     this.thoughts.clear('połączenie zakończone przez rozmówcę');
+    this.rtt.reset();
     return true;
   }
 
   /** Timeout dzwonienia i kolejki myśli względem zegara sesji. */
   tick() {
     const expiredCall = this.call.tick(this.now);
-    if (expiredCall) this.thoughts.clear('timeout dzwonienia');
+    if (expiredCall) {
+      this.thoughts.clear('timeout dzwonienia');
+      this.rtt.reset();
+    }
     return expiredCall;
   }
 
@@ -348,6 +382,213 @@ export class Session {
       canConnect,
       audioAllowed: this.call.audioAllowed,
     });
+  }
+
+  // -- RTT: tekst na żywo znak po znaku (rtt.js) -------------------
+  //
+  // Tylko w aktywnej sesji ze znajomym po akceptacji, domyślnie
+  // wyłączony u obu stron. Jawne włączenie przez użytkownika
+  // (rtt wlacz) jest zgodą nadawcy na ten strumień: niesie
+  // jednorazowy token bramki zgody (rodzaj text), a każda
+  // wysyłka ramek też przechodzi przez token jawnej komendy.
+  // Automatyczny RTT w tle nie istnieje.
+
+  /**
+   * Jawne włączenie/wyłączenie RTT u siebie (rtt wlacz/wylacz).
+   * Włączenie przed akceptacją połączenia albo dla nie-znajomego
+   * zgłasza Error i nic nie wychodzi. W połączeniu wysyła
+   * {type: 'rtt_state', callId, enabled}. Wyłączenie działa
+   * zawsze: zatrzymuje strumień natychmiast, czyści bieżący
+   * tekst/historię/bufory lokalnie i — w połączeniu — wysyła
+   * rtt_state enabled: false, żeby nadawca przestał. Zwraca
+   * rttStatus().
+   */
+  setRttEnabled(enabled) {
+    if (enabled) {
+      if (!this.call.audioAllowed) {
+        throw new Error(
+          'RTT tylko w zaakceptowanym połączeniu ze znajomym: '
+          + 'przed akceptacją nic nie wychodzi.',
+        );
+      }
+      if (!this.book.canConnect(this.peerId)) {
+        throw new Error(
+          `Brak połączenia z ${this.peerId}: RTT tylko do aktywnego `
+          + 'znajomego z książki.',
+        );
+      }
+      // Jawna komenda rtt wlacz = zgoda na ten strumień.
+      const token = this.consent.grantExplicit('text');
+      this.consent.authorize('text', { token });
+      this.rtt.setLocalEnabled(true);
+      this.transport.sendControl({
+        type: 'rtt_state', callId: this.call.callId, enabled: true,
+      });
+    } else {
+      this.rtt.setLocalEnabled(false);
+      if (this.call.audioAllowed) {
+        // Sygnał stop do rozmówcy: jak rozłączenie/wyciszenie,
+        // działa zawsze i bramka zgody go nie blokuje.
+        this.transport.sendControl({
+          type: 'rtt_state', callId: this.call.callId, enabled: false,
+        });
+      }
+    }
+    return this.rttStatus();
+  }
+
+  /**
+   * Stan RTT zgłoszony przez rozmówcę (ramka rtt_state).
+   * Włączenie przed akceptacją albo od nie-znajomego jest
+   * ignorowane (nic nie uzbraja się po cichu); wyłączenie
+   * zawsze działa i nadawca przestaje wysyłać. Zwraca rttStatus().
+   */
+  onRttState(enabled) {
+    if (enabled
+        && (!this.call.audioAllowed
+          || !this.book.canConnect(this.peerId))) {
+      return this.rttStatus();
+    }
+    this.rtt.setPeerEnabled(Boolean(enabled));
+    return this.rttStatus();
+  }
+
+  /** Stan RTT: obie strony, bieżące linie i historia sesji. */
+  rttStatus() {
+    const status = this.rtt.status();
+    return {
+      ...status,
+      canSend: status.active && this.call.audioAllowed
+        && this.book.canConnect(this.peerId),
+    };
+  }
+
+  /**
+   * Tekst RTT na żywo: ramki insert maks. 32 znaki
+   * {type: 'rtt', callId, seq, op: 'insert', text}, seq od 0.
+   * Tylko gdy obie strony włączyły RTT w zaakceptowanym
+   * połączeniu ze znajomym; limit linii/tempa (100 znaków/s wg
+   * zegara sesji) zgłasza Error i nic nie wychodzi dla tego
+   * wywołania. Zwraca wysłane ramki.
+   */
+  sendRttText(text) {
+    this.#requireRttSend();
+    const frames = this.rtt.makeInsertFrames(text, this.now);
+    if (frames.length === 0) return [];
+    return this.#sendRttFrames(frames);
+  }
+
+  /** Backspace RTT: usuwa count znaków bieżącej linii u odbiorcy. */
+  sendRttBackspace(count = 1) {
+    this.#requireRttSend();
+    return this.#sendRttFrames([this.rtt.makeBackspaceFrame(count)])[0];
+  }
+
+  /** Nowa linia RTT: bieżąca linia trafia do historii sesji. */
+  sendRttNewline() {
+    this.#requireRttSend();
+    return this.#sendRttFrames([this.rtt.makeNewlineFrame()])[0];
+  }
+
+  /** Wyczyszczenie bieżącej linii RTT u odbiorcy. */
+  sendRttClear() {
+    this.#requireRttSend();
+    return this.#sendRttFrames([this.rtt.makeClearFrame()])[0];
+  }
+
+  /**
+   * Ramka RTT od rozmówcy: zwraca snapshot {current, history}
+   * po zastosowaniu w kolejności albo null (duplikat, ramka
+   * czekająca na brakującą, obcy/nie-znajomy, brak akceptacji,
+   * RTT wyłączony u siebie, zły callId/ramka) — wtedy nic się
+   * nie zmienia. Nadawcę można wskazać id, adresem sieciowym
+   * albo numerem telefonu; liczy się wpis friend+enabled.
+   */
+  receiveRttFrame(senderSelector, frame) {
+    let sender = null;
+    try {
+      sender = this.book.resolveUser(senderSelector);
+    } catch {
+      sender = null; // nieprawidłowy adres/numer = obcy
+    }
+    if (!sender || sender.id !== this.peerId || !sender.canConnect) {
+      return null;
+    }
+    if (!this.call.audioAllowed || !this.rtt.localEnabled) return null;
+    if (!frame || typeof frame !== 'object') return null;
+    if (frame.type !== undefined && frame.type !== 'rtt') return null;
+    if (frame.callId !== undefined
+        && frame.callId !== this.call.callId) {
+      return null;
+    }
+    const snapshot = this.rtt.applyFrame(frame);
+    if (snapshot) {
+      this.#recordTelemetry('rtt.frame', 'ok', {
+        direction: 'in',
+        length_bucket: lengthBucket(
+          frame.op === 'insert'
+            ? [...String(frame.text ?? '')].length
+            : (frame.op === 'backspace' ? frame.count ?? 0 : 0),
+        ),
+      });
+    }
+    return snapshot;
+  }
+
+  // Bramka wysyłki RTT: akceptacja + znajomy + obie strony włączone.
+  #requireRttSend() {
+    if (!this.call.audioAllowed) {
+      throw new Error(
+        'RTT tylko w zaakceptowanym połączeniu ze znajomym: '
+        + 'przed akceptacją nic nie wychodzi.',
+      );
+    }
+    if (!this.book.canConnect(this.peerId)) {
+      throw new Error(
+        `Brak połączenia z ${this.peerId}: RTT tylko do aktywnego `
+        + 'znajomego z książki.',
+      );
+    }
+    if (!this.rtt.localEnabled) {
+      throw new Error(
+        'RTT wyłączony u Ciebie: włącz jawnie komendą rtt wlacz. '
+        + 'Nic nie zostało wysłane.',
+      );
+    }
+    if (!this.rtt.peerEnabled) {
+      throw new Error(
+        'RTT wyłączony u rozmówcy: wysyłka tylko gdy obie strony '
+        + 'włączyły RTT. Nic nie zostało wysłane.',
+      );
+    }
+  }
+
+  // Ramki kanału -> transport, z tokenem jawnej komendy i
+  // telemetrią rtt.frame (tylko direction i length_bucket).
+  #sendRttFrames(frames) {
+    const token = this.consent.grantExplicit('text');
+    this.consent.authorize('text', { token });
+    const wire = frames.map((frame) => {
+      const message = {
+        type: 'rtt', callId: this.call.callId,
+        seq: frame.seq, op: frame.op,
+      };
+      if (frame.op === 'insert') message.text = frame.text;
+      if (frame.op === 'backspace') message.count = frame.count;
+      return message;
+    });
+    for (const message of wire) {
+      this.transport.sendControl(message);
+      this.#recordTelemetry('rtt.frame', 'ok', {
+        direction: 'out',
+        length_bucket: lengthBucket(
+          message.op === 'insert'
+            ? [...message.text].length
+            : (message.op === 'backspace' ? message.count : 0),
+        ),
+      });
+    }
+    return wire;
   }
 
   // Telemetria to transmisja w tle: rekord idzie tylko po

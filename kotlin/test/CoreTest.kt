@@ -706,6 +706,590 @@ private fun testChatbot() {
     check("help zawiera chatbot", helpText().contains("chatbot wlacz"))
 }
 
+private fun acceptedSession(
+    book: AddressBook,
+    transport: InMemoryTransport,
+    telemetry: Telemetry = Telemetry(enabled = false),
+    webRtcBackend: WebRtcBackend? = null,
+    deliveryRouter: VoiceDeliveryRouter = VoiceDeliveryRouter(),
+): Pair<Session, String> {
+    val session = Session(
+        book = book, peerId = "bakita", transport = transport,
+        synthesizer = FakeSynthesizer(),
+        voiceProfile = SenderVoiceProfile("armani", "Armani"),
+        deliveryRouter = deliveryRouter,
+        telemetry = telemetry,
+        webRtcBackend = webRtcBackend,
+    )
+    val callId = session.initiateCall()
+    check("sesja testowa zaakceptowana", session.onAccept(callId))
+    return session to callId
+}
+
+private fun testRtt() {
+    val book = demoBook()
+    // Domyślnie wyłączony u obu stron; włączenie i wysyłka przed
+    // akceptacją to wyjątek i nic nie wychodzi.
+    val earlyTransport = InMemoryTransport()
+    val early = Session(
+        book = book, peerId = "bakita", transport = earlyTransport,
+        telemetry = Telemetry(enabled = false),
+    )
+    check("RTT domyślnie wyłączony lokalnie", !early.rttStatus().localEnabled)
+    check("RTT domyślnie wyłączony u rozmówcy", !early.rttStatus().peerEnabled)
+    check("RTT domyślnie nieaktywny", !early.rttStatus().active)
+    checkThrows("RTT włączenie przed akceptacją") { early.setRttEnabled(true) }
+    checkThrows("RTT wysyłka przed akceptacją") { early.sendRttText("hej") }
+    checkEq("RTT przed akceptacją nic nie wyszło", earlyTransport.control.size, 0)
+    check("RTT po odmowie nadal wyłączony", !early.rttStatus().localEnabled)
+    // Stan rozmówcy przed akceptacją nie włącza strumienia.
+    early.onRttState(true)
+    check("rtt_state przed akceptacją ignorowane", !early.rttStatus().peerEnabled)
+
+    val transport = InMemoryTransport()
+    val (session, callId) = acceptedSession(book, transport)
+    fun peerFrame(
+        seq: Int, op: String, text: String = "", count: Int = 0,
+    ): Map<String, Any?> = mapOf(
+        "type" to "rtt", "callId" to callId, "seq" to seq,
+        "op" to op, "text" to text, "count" to count,
+    )
+    // Wysyłka bez włączenia zablokowana; samo lokalne włączenie
+    // nie wystarczy (obie strony muszą włączyć).
+    checkThrows("RTT wysyłka bez włączenia") { session.sendRttText("hej") }
+    session.setRttEnabled(true)
+    checkEq(
+        "rtt_state true wysłane",
+        transport.control.last()["type"], "rtt_state",
+    )
+    checkEq("rtt_state enabled true", transport.control.last()["enabled"], true)
+    val controlBeforePeer = transport.control.size
+    checkThrows("RTT wysyłka bez włączenia rozmówcy") { session.sendRttText("hej") }
+    checkEq(
+        "RTT bez rozmówcy nic nie wyszło",
+        transport.control.size, controlBeforePeer,
+    )
+    session.onRttState(true)
+    check("RTT aktywny po obu włączeniach", session.rttStatus().active)
+
+    // Znaki na żywo: ramka insert od razu, snapshot przed newline.
+    val frames = session.sendRttText("czesc")
+    checkEq("RTT jedna ramka insert", frames.size, 1)
+    checkEq("RTT ramka type", frames[0]["type"], "rtt")
+    checkEq("RTT ramka callId", frames[0]["callId"], callId)
+    checkEq("RTT ramka seq od 0", frames[0]["seq"], 0)
+    checkEq("RTT ramka op insert", frames[0]["op"], "insert")
+    checkEq("RTT ramka text", frames[0]["text"], "czesc")
+    checkEq("RTT własna linia na żywo", session.rttStatus().ownCurrent, "czesc")
+    val live = session.receiveRttFrame("bakita", peerFrame(0, "insert", "he"))
+    checkEq("RTT znaki rozmówcy na żywo przed końcem", live?.current, "he")
+    checkEq(
+        "RTT kolejna porcja na żywo",
+        session.receiveRttFrame("bakita", peerFrame(1, "insert", "j"))?.current,
+        "hej",
+    )
+    // Backspace i newline własnej linii; historia tylko sesji.
+    val backspace = session.sendRttBackspace(1)
+    checkEq("RTT backspace op", backspace["op"], "backspace")
+    checkEq("RTT backspace count", backspace["count"], 1)
+    checkEq("RTT backspace seq", backspace["seq"], 1)
+    checkEq("RTT linia po backspace", session.rttStatus().ownCurrent, "czes")
+    session.sendRttNewline()
+    checkEq("RTT własna historia po newline", session.rttStatus().ownHistory, listOf("czes"))
+    checkEq("RTT własna linia pusta po newline", session.rttStatus().ownCurrent, "")
+    // Chunki maks. 32 znaki.
+    val chunked = session.sendRttText("a".repeat(40))
+    checkEq("RTT chunki 40 znaków = 2 ramki", chunked.size, 2)
+    checkEq("RTT chunk maks 32", (chunked[0]["text"] as String).length, 32)
+    checkEq("RTT chunk reszta 8", (chunked[1]["text"] as String).length, 8)
+    checkEq("RTT seq rośnie", chunked[1]["seq"], 4)
+    session.sendRttNewline()
+
+    // Obcy/kontakt i zły callId/format odrzucane bez zmiany stanu.
+    checkEq(
+        "RTT ramka od kontaktu odrzucona",
+        session.receiveRttFrame("ewa", peerFrame(2, "insert", "x")), null,
+    )
+    checkEq(
+        "RTT ramka od obcego odrzucona",
+        session.receiveRttFrame("ktos", peerFrame(2, "insert", "x")), null,
+    )
+    checkEq(
+        "RTT zły callId odrzucony",
+        session.receiveRttFrame(
+            "bakita",
+            peerFrame(2, "insert", "x") + ("callId" to "call-inny-9"),
+        ),
+        null,
+    )
+    checkEq(
+        "RTT nieznana operacja odrzucona",
+        session.receiveRttFrame("bakita", peerFrame(2, "skok", "x")), null,
+    )
+    checkEq("RTT stan bez zmian po obcych", session.rttStatus().current, "hej")
+
+    // Kolejność buforem i duplikaty.
+    checkEq(
+        "RTT ramka z przyszłości czeka",
+        session.receiveRttFrame("bakita", peerFrame(3, "insert", "!")), null,
+    )
+    checkEq(
+        "RTT brakująca ramka domyka kolejność",
+        session.receiveRttFrame("bakita", peerFrame(2, "insert", "?"))?.current,
+        "hej?!",
+    )
+    checkEq(
+        "RTT duplikat zastosowanej odrzucony",
+        session.receiveRttFrame("bakita", peerFrame(2, "insert", "?")), null,
+    )
+    checkEq(
+        "RTT przyszła czeka w buforze",
+        session.receiveRttFrame("bakita", peerFrame(5, "insert", "b")), null,
+    )
+    checkEq(
+        "RTT duplikat w buforze odrzucony",
+        session.receiveRttFrame("bakita", peerFrame(5, "insert", "b")), null,
+    )
+    checkEq(
+        "RTT bufor zastosowany w kolejności",
+        session.receiveRttFrame("bakita", peerFrame(4, "insert", "a"))?.current,
+        "hej?!ab",
+    )
+    // Newline rozmówcy: linia do historii sesji; clear czyści bieżącą.
+    val afterNewline = session.receiveRttFrame("bakita", peerFrame(6, "newline"))
+    checkEq("RTT historia rozmówcy", afterNewline?.history, listOf("hej?!ab"))
+    checkEq("RTT bieżąca pusta po newline", afterNewline?.current, "")
+    session.receiveRttFrame("bakita", peerFrame(7, "insert", "now"))
+    checkEq("RTT bieżąca przed wyłączeniem rozmówcy", session.rttStatus().current, "now")
+
+    // Wyłączenie przez odbiorcę/rozmówcę zatrzymuje strumień.
+    session.onRttState(false)
+    check("RTT rozmówca wyłączony", !session.rttStatus().peerEnabled)
+    checkEq("RTT linia rozmówcy wyczyszczona", session.rttStatus().current, "")
+    checkEq(
+        "RTT historia zostaje do rozłączenia",
+        session.rttStatus().history, listOf("hej?!ab"),
+    )
+    checkThrows("RTT wysyłka po wyłączeniu rozmówcy") { session.sendRttText("hej") }
+    checkEq(
+        "RTT ramka po wyłączeniu rozmówcy odrzucona",
+        session.receiveRttFrame("bakita", peerFrame(8, "insert", "x")), null,
+    )
+
+    // Wyłączenie przez nadawcę/właściciela: rtt_state false,
+    // bieżący tekst/historia/bufory czyszczone lokalnie.
+    session.setRttEnabled(false)
+    checkEq("rtt_state false wysłane", transport.control.last()["type"], "rtt_state")
+    checkEq("rtt_state enabled false", transport.control.last()["enabled"], false)
+    check("RTT lokalnie wyłączony", !session.rttStatus().localEnabled)
+    checkEq("RTT historia wyczyszczona przy wyłączeniu", session.rttStatus().history.size, 0)
+    checkEq(
+        "RTT własna historia wyczyszczona",
+        session.rttStatus().ownHistory.size, 0,
+    )
+    checkThrows("RTT wysyłka po wyłączeniu lokalnym") { session.sendRttText("hej") }
+
+    // Ponowne włączenie obu stron działa, seq biegnie dalej.
+    session.setRttEnabled(true)
+    session.onRttState(true)
+    val resumed = session.sendRttText("znowu")
+    checkEq("RTT seq po ponownym włączeniu biegnie dalej", resumed[0]["seq"], 6)
+    checkEq(
+        "RTT odbiór po ponownym włączeniu",
+        session.receiveRttFrame("bakita", peerFrame(8, "insert", "x"))?.current,
+        "x",
+    )
+    session.sendRttNewline()
+    session.receiveRttFrame("bakita", peerFrame(9, "newline"))
+
+    // Rozłączenie resetuje RTT i czyści historię.
+    session.endCall()
+    check("RTT po rozłączeniu wyłączony", !session.rttStatus().active)
+    checkEq("RTT historia po rozłączeniu pusta", session.rttStatus().history.size, 0)
+    checkEq(
+        "RTT własna historia po rozłączeniu pusta",
+        session.rttStatus().ownHistory.size, 0,
+    )
+    checkEq("RTT bieżąca po rozłączeniu pusta", session.rttStatus().current, "")
+    checkThrows("RTT włączenie po rozłączeniu") { session.setRttEnabled(true) }
+
+    // zgoda wylacz resetuje RTT, czyści historię i powiadamia peer.
+    val consentTransport = InMemoryTransport()
+    val (consentSession, consentCallId) = acceptedSession(book, consentTransport)
+    consentSession.setRttEnabled(true)
+    consentSession.onRttState(true)
+    consentSession.sendRttText("hej")
+    consentSession.sendRttNewline()
+    consentSession.receiveRttFrame(
+        "bakita",
+        mapOf(
+            "type" to "rtt", "callId" to consentCallId, "seq" to 0,
+            "op" to "insert", "text" to "czesc",
+        ),
+    )
+    consentSession.receiveRttFrame(
+        "bakita",
+        mapOf(
+            "type" to "rtt", "callId" to consentCallId, "seq" to 1,
+            "op" to "newline",
+        ),
+    )
+    checkEq("RTT historia przed zgoda wylacz", consentSession.rttStatus().history.size, 1)
+    consentSession.disableBackgroundConsent()
+    check("RTT po zgoda wylacz wyłączony", !consentSession.rttStatus().active)
+    checkEq(
+        "RTT historia po zgoda wylacz pusta",
+        consentSession.rttStatus().history.size, 0,
+    )
+    checkEq(
+        "zgoda wylacz wysyła rtt_state false",
+        consentTransport.control.last()["enabled"], false,
+    )
+    checkThrows("RTT wysyłka po zgoda wylacz") { consentSession.sendRttText("hej") }
+
+    // Zdalne rozłączenie też czyści RTT.
+    val remoteTransport = InMemoryTransport()
+    val (remoteSession, remoteCallId) = acceptedSession(book, remoteTransport)
+    remoteSession.setRttEnabled(true)
+    remoteSession.onRttState(true)
+    remoteSession.sendRttText("hej")
+    remoteSession.sendRttNewline()
+    check("onRemoteEnd", remoteSession.onRemoteEnd(remoteCallId))
+    checkEq(
+        "RTT historia po zdalnym rozłączeniu pusta",
+        remoteSession.rttStatus().ownHistory.size, 0,
+    )
+    check("RTT po zdalnym rozłączeniu wyłączony", !remoteSession.rttStatus().active)
+
+    // Limity: tempo 100 znaków/s wg zegara sesji, nadmiar = nic.
+    val rateTransport = InMemoryTransport()
+    val (rateSession, _) = acceptedSession(book, rateTransport)
+    rateSession.setRttEnabled(true)
+    rateSession.onRttState(true)
+    rateSession.setNow(100.0)
+    rateSession.sendRttText("x".repeat(100))
+    val rateControl = rateTransport.control.size
+    checkThrows("RTT limit tempa 100/s") { rateSession.sendRttText("y") }
+    checkEq("RTT nadmiar tempa nic nie wysłał", rateTransport.control.size, rateControl)
+    rateSession.setNow(101.0)
+    rateSession.sendRttText("y")
+    check("RTT po sekundzie znowu wysyła", rateTransport.control.size > rateControl)
+
+    // Limit bieżącej linii 1000 znaków.
+    val lineTransport = InMemoryTransport()
+    val (lineSession, _) = acceptedSession(book, lineTransport)
+    lineSession.setRttEnabled(true)
+    lineSession.onRttState(true)
+    var lineNow = 200.0
+    repeat(10) {
+        lineSession.setNow(lineNow)
+        lineSession.sendRttText("z".repeat(100))
+        lineNow += 1.1
+    }
+    checkEq("RTT linia 1000 znaków", lineSession.rttStatus().ownCurrent.length, 1000)
+    val lineControl = lineTransport.control.size
+    lineSession.setNow(lineNow)
+    checkThrows("RTT limit linii 1000") { lineSession.sendRttText("z") }
+    checkEq("RTT nadmiar linii nic nie wysłał", lineTransport.control.size, lineControl)
+
+    // Kanał wprost: luka >32 przeskakuje, historia maks. 100 linii,
+    // odbierana linia przycinana do 1000.
+    val gapChannel = RttChannel()
+    var gapSnapshot: RttSnapshot? = null
+    for (seq in 1..33) {
+        gapSnapshot = gapChannel.applyFrame(
+            RttFrame(seq = seq, op = RTT_OP_INSERT, text = "x"),
+        ) ?: gapSnapshot
+    }
+    checkEq("RTT luka >32 przeskok do najstarszej", gapSnapshot?.current?.length, 33)
+    val historyChannel = RttChannel()
+    var historySeq = 0
+    for (line in 0..104) {
+        historyChannel.applyFrame(
+            RttFrame(seq = historySeq++, op = RTT_OP_INSERT, text = "l$line"),
+        )
+        historyChannel.applyFrame(RttFrame(seq = historySeq++, op = RTT_OP_NEWLINE))
+    }
+    checkEq(
+        "RTT historia maks 100 linii",
+        historyChannel.status().history.size, 100,
+    )
+    checkEq("RTT historia trzyma najnowsze", historyChannel.status().history.first(), "l5")
+    checkEq("RTT historia ostatnia linia", historyChannel.status().history.last(), "l104")
+    val truncChannel = RttChannel()
+    var truncSnapshot: RttSnapshot? = null
+    for (seq in 0 until 40) {
+        truncSnapshot = truncChannel.applyFrame(
+            RttFrame(seq = seq, op = RTT_OP_INSERT, text = "q".repeat(32)),
+        )
+    }
+    checkEq("RTT odbierana linia maks 1000", truncSnapshot?.current?.length, 1000)
+
+    // Telemetria rtt.frame: tylko direction i length_bucket.
+    val records = mutableListOf<Map<String, Any?>>()
+    val telemetryTransport = InMemoryTransport()
+    val (telemetrySession, telemetryCallId) = acceptedSession(
+        book, telemetryTransport,
+        telemetry = Telemetry(enabled = true, sink = { records.add(it) }),
+    )
+    telemetrySession.enableBackgroundConsent(BackgroundChannel.TELEMETRY)
+    telemetrySession.setRttEnabled(true)
+    telemetrySession.onRttState(true)
+    telemetrySession.sendRttText("hej")
+    telemetrySession.receiveRttFrame(
+        "bakita",
+        mapOf(
+            "type" to "rtt", "callId" to telemetryCallId, "seq" to 0,
+            "op" to "insert", "text" to "czesc",
+        ),
+    )
+    val rttRecords = records.filter { it["name"] == "rtt.frame" }
+    checkEq("telemetria rtt.frame out+in", rttRecords.size, 2)
+    val outAttrs = rttRecords[0]["attributes"] as Map<*, *>
+    val inAttrs = rttRecords[1]["attributes"] as Map<*, *>
+    checkEq("telemetria RTT direction out", outAttrs["direction"], "out")
+    checkEq("telemetria RTT direction in", inAttrs["direction"], "in")
+    checkEq("telemetria RTT length_bucket", outAttrs["length_bucket"], "1-10")
+    check(
+        "telemetria RTT bez treści",
+        !outAttrs.containsKey("text") && !inAttrs.containsKey("text"),
+    )
+    check(
+        "telemetria RTT tylko dozwolone klucze",
+        outAttrs.keys.all { it in setOf("outcome", "direction", "length_bucket") },
+    )
+
+    // Komendy CLI RTT.
+    checkEq("rtt samo = status", parseCommand("rtt").command, "rtt_status")
+    checkEq("rtt status", parseCommand("rtt status").command, "rtt_status")
+    checkEq("rtt wlacz", parseCommand("rtt wlacz").command, "rtt_enable")
+    checkEq("rtt włącz", parseCommand("rtt włącz").command, "rtt_enable")
+    checkEq("rtt wylacz", parseCommand("rtt wylacz").command, "rtt_disable")
+    val rttText = parseCommand("rtt czesc bakita")
+    checkEq("rtt tekst komenda", rttText.command, "rtt_text")
+    checkEq("rtt tekst treść", rttText.text, "czesc bakita")
+    checkEq(
+        "rtt wlacz teraz to tekst",
+        parseCommand("rtt wlacz teraz").text, "wlacz teraz",
+    )
+    check("help zawiera rtt", helpText().contains("rtt wlacz"))
+}
+
+private fun testWebRtc() {
+    val book = demoBook()
+    // Brak domyślnych serwerów: pusta lista ICE, żaden obcy STUN.
+    val defaultConfig = WebRtcConfig()
+    checkEq("WebRTC domyślnie zero serwerów ICE", defaultConfig.iceServers.size, 0)
+    check("WebRTC domyślnie brak ICE", !defaultConfig.hasIceServers)
+    check(
+        "WebRTC status mówi o braku obcego STUN",
+        defaultConfig.statusText().contains("żaden obcy STUN/TURN"),
+    )
+    // Serwer tylko od użytkownika, dane TURN poza statusem/logami.
+    val userConfig = WebRtcConfig(
+        listOf(
+            IceServer(
+                listOf("turn:turn.example.com:3478"),
+                username = "armani-turn",
+                credential = "sekret-turn-haslo",
+            ),
+        ),
+    )
+    check("WebRTC serwer użytkownika", userConfig.hasIceServers)
+    check(
+        "WebRTC status bez credential",
+        !userConfig.statusText().contains("sekret-turn-haslo"),
+    )
+    check(
+        "IceServer toString bez credential",
+        !userConfig.iceServers[0].toString().contains("sekret-turn-haslo"),
+    )
+    checkThrows("IceServer zły schemat") { IceServer(listOf("https://example.com")) }
+    checkThrows("IceServer bez adresu") { IceServer(emptyList()) }
+    // Sygnał offer/answer/ice: mapa tam i z powrotem, zły format null.
+    val offerSignal = WebRtcSignal(WebRtcSignalKind.OFFER, sdp = "v=0 x")
+    checkEq(
+        "WebRTC signal round-trip",
+        WebRtcSignal.fromMap(offerSignal.toMap("call-1"))?.sdp, "v=0 x",
+    )
+    checkEq(
+        "WebRTC signal zły format null",
+        WebRtcSignal.fromMap(mapOf("type" to "webrtc", "kind" to "offer")), null,
+    )
+    // Transport samodzielny: obcy/kontakt odrzucony od razu.
+    checkThrows("WebRTC sesja z kontaktem") {
+        WebRtcTransport(book, "ewa", backend = FakeWebRtcBackend())
+    }
+
+    // Bez backendu niedostępny z powodem, także po akceptacji.
+    val noBackendTransport = InMemoryTransport()
+    val (noBackendSession, _) = acceptedSession(book, noBackendTransport)
+    check("WebRTC bez backendu niedostępny", !noBackendSession.webRtc.available)
+    check(
+        "WebRTC powód braku backendu jasny",
+        noBackendSession.webRtc.statusText().contains("org.webrtc"),
+    )
+    checkThrows("WebRTC włączenie bez backendu") { noBackendSession.webRtc.enable() }
+    checkEq(
+        "WebRTC bez backendu nic nie wysłał",
+        noBackendTransport.control.count { it["type"] == "webrtc" }, 0,
+    )
+
+    // Fałszywy backend: blokada przed akceptacją i bez zgody.
+    val fake = FakeWebRtcBackend(
+        localCandidates = listOf(
+            WebRtcSignal(
+                kind = WebRtcSignalKind.ICE,
+                candidate = "candidate:1 1 udp 1 192.168.1.2 5000 typ host",
+                sdpMid = "0", sdpMLineIndex = 0,
+            ),
+        ),
+    )
+    val heard = mutableListOf<ByteArray>()
+    val router = VoiceDeliveryRouter(
+        headphones = HeadphoneChannel { heard.add(it) },
+    )
+    val transport = InMemoryTransport()
+    val session = Session(
+        book = book, peerId = "bakita", transport = transport,
+        synthesizer = FakeSynthesizer(),
+        voiceProfile = SenderVoiceProfile("armani", "Armani"),
+        deliveryRouter = router,
+        telemetry = Telemetry(enabled = false),
+        webRtcBackend = fake,
+    )
+    check("WebRTC domyślnie wyłączony", !session.webRtc.enabled)
+    checkThrows("WebRTC włączenie przed akceptacją") { session.webRtc.enable() }
+    checkEq("WebRTC przed akceptacją backend nietknięty", fake.calls.size, 0)
+    val callId = session.initiateCall()
+    checkThrows("WebRTC włączenie w ringing") { session.webRtc.enable() }
+    check("WebRTC sesja zaakceptowana", session.onAccept(callId))
+    // Po akceptacji, ale bez jawnego włączenia (zgody): blokada.
+    checkThrows("WebRTC offer bez zgody") { session.webRtc.createOfferAndSend() }
+    checkThrows("WebRTC audio bez zgody") { session.webRtc.sendAudioFrame(ByteArray(640)) }
+    checkEq(
+        "WebRTC offer od rozmówcy bez zgody odrzucony",
+        session.webRtc.receiveSignal(
+            "bakita",
+            WebRtcSignal(WebRtcSignalKind.OFFER, sdp = "v=0 peer").toMap(callId),
+        ),
+        null,
+    )
+    fake.emitLocalCandidates()
+    checkEq("WebRTC kandydat ICE bez zgody odrzucony", session.webRtc.droppedLocalCandidates, 1)
+    checkEq("WebRTC bez zgody backend nietknięty", fake.calls.size, 0)
+    checkEq(
+        "WebRTC bez zgody zero sygnalizacji",
+        transport.control.count { it["type"] == "webrtc" }, 0,
+    )
+
+    // Jawne włączenie właściciela: offer/ice/audio przez fake.
+    session.webRtc.enable()
+    check("WebRTC włączony przez właściciela", session.webRtc.enabled)
+    val offer = session.webRtc.createOfferAndSend()
+    checkEq("WebRTC offer kind", offer.kind, WebRtcSignalKind.OFFER)
+    checkEq("WebRTC offer sygnalizacja type", transport.control.last()["type"], "webrtc")
+    checkEq("WebRTC offer sygnalizacja kind", transport.control.last()["kind"], "offer")
+    checkEq("WebRTC offer callId", transport.control.last()["callId"], callId)
+    fake.emitLocalCandidates()
+    checkEq("WebRTC ice sygnalizacja kind", transport.control.last()["kind"], "ice")
+    check(
+        "WebRTC ice kandydat w sygnalizacji",
+        (transport.control.last()["candidate"] as String).startsWith("candidate:"),
+    )
+    check("WebRTC audio po włączeniu", session.webRtc.sendAudioFrame(ByteArray(640)))
+    checkEq("WebRTC audio w backendzie", fake.sentAudioFrames.size, 1)
+
+    // Answer i ICE od znajomego; offer od znajomego -> answer.
+    checkEq(
+        "WebRTC answer od znajomego przyjęty",
+        session.webRtc.receiveSignal(
+            "bakita",
+            WebRtcSignal(WebRtcSignalKind.ANSWER, sdp = "v=0 peer-answer")
+                .toMap(callId),
+        ),
+        null,
+    )
+    checkEq(
+        "WebRTC answer w backendzie",
+        fake.remoteDescriptions.last(),
+        WebRtcSignalKind.ANSWER to "v=0 peer-answer",
+    )
+    session.webRtc.receiveSignal(
+        "bakita",
+        WebRtcSignal(
+            kind = WebRtcSignalKind.ICE,
+            candidate = "candidate:2 1 udp 1 192.168.1.3 5001 typ host",
+            sdpMid = "0", sdpMLineIndex = 0,
+        ).toMap(callId),
+    )
+    checkEq("WebRTC ice rozmówcy w backendzie", fake.addedCandidates.size, 1)
+    val answer = session.webRtc.receiveSignal(
+        "bakita",
+        WebRtcSignal(WebRtcSignalKind.OFFER, sdp = "v=0 peer-offer").toMap(callId),
+    )
+    checkEq("WebRTC answer na offer", answer?.kind, WebRtcSignalKind.ANSWER)
+    checkEq("WebRTC answer sygnalizacja", transport.control.last()["kind"], "answer")
+
+    // Obcy/kontakt i zły callId: odrzucane, backend nietknięty.
+    val callsBeforeStranger = fake.calls.size
+    checkEq(
+        "WebRTC offer od kontaktu odrzucony",
+        session.webRtc.receiveSignal(
+            "ewa",
+            WebRtcSignal(WebRtcSignalKind.OFFER, sdp = "v=0 ewa").toMap(callId),
+        ),
+        null,
+    )
+    checkEq(
+        "WebRTC offer od obcego odrzucony",
+        session.webRtc.receiveSignal(
+            "ktos",
+            WebRtcSignal(WebRtcSignalKind.OFFER, sdp = "v=0 ktos").toMap(callId),
+        ),
+        null,
+    )
+    checkEq(
+        "WebRTC zły callId odrzucony",
+        session.webRtc.receiveSignal(
+            "bakita",
+            WebRtcSignal(WebRtcSignalKind.OFFER, sdp = "v=0 x")
+                .toMap("call-inny-9"),
+        ),
+        null,
+    )
+    checkEq("WebRTC obcy nie rusza backendu", fake.calls.size, callsBeforeStranger)
+
+    // Zdalne audio kanałem odbiorcy; wyciszenie blokuje.
+    fake.emitRemoteAudioFrame(ByteArray(640))
+    checkEq("WebRTC zdalne audio na słuchawkach", heard.size, 1)
+    checkEq(
+        "WebRTC zdalne audio delivered",
+        session.webRtc.lastRemoteDelivery?.status, "delivered",
+    )
+    router.setEnabled(CHANNEL_HEADPHONES, false)
+    fake.emitRemoteAudioFrame(ByteArray(640))
+    checkEq("WebRTC wyciszony kanał blokuje audio", heard.size, 1)
+    checkEq(
+        "WebRTC wyciszenie status blocked",
+        session.webRtc.lastRemoteDelivery?.status, "blocked",
+    )
+    router.setEnabled(CHANNEL_HEADPHONES, true)
+
+    // zgoda wylacz zamyka WebRTC; ponowne włączenie wymaga komendy.
+    session.disableBackgroundConsent()
+    check("WebRTC zamknięty przy zgoda wylacz", !session.webRtc.enabled)
+    checkEq("WebRTC backend zamknięty przy zgoda wylacz", fake.closeCount, 1)
+    checkThrows("WebRTC offer po zgoda wylacz") { session.webRtc.createOfferAndSend() }
+    session.webRtc.enable()
+    check("WebRTC ponowne jawne włączenie działa", session.webRtc.enabled)
+    // Rozłączenie też zamyka.
+    session.endCall()
+    check("WebRTC zamknięty przy rozłączeniu", !session.webRtc.enabled)
+    checkEq("WebRTC backend zamknięty przy rozłączeniu", fake.closeCount, 2)
+    checkThrows("WebRTC włączenie po rozłączeniu") { session.webRtc.enable() }
+}
+
 fun main() {
     testNetworkId()
     testAddressBook()
@@ -716,6 +1300,8 @@ fun main() {
     testXcap()
     testSenderConsent()
     testChatbot()
+    testRtt()
+    testWebRtc()
     println("Kotlin core tests: $passed passed, $failed failed")
     if (failed > 0) kotlin.system.exitProcess(1)
 }

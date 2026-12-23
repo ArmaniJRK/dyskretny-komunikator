@@ -5,7 +5,11 @@
 //! - Jawna komenda użytkownika (`zadzwon`, `mysl`,
 //!   `wiadomosc`, `chatbot <tekst>`, `powiedz`, `odbierz`,
 //!   `odrzuc`, `rozlacz`)
-//!   jest zgodą na tę jedną transmisję. Taka transmisja
+//!   jest zgodą na tę jedną transmisję. Jawne włączenie
+//!   strumienia (`rtt wlacz`, uruchomienie WebRTC) jest
+//!   zgodą na ten strumień do wyłączenia, rozłączenia albo
+//!   `zgoda wylacz`; automatyczny RTT/WebRTC w tle nie
+//!   istnieje. Taka transmisja
 //!   przechodzi bramkę także wtedy, gdy transmisje
 //!   automatyczne są wyłączone. Myśl zgłoszona jawną komendą
 //!   `mysl` niesie tę jednorazową zgodę w kolejce: jej
@@ -69,6 +73,17 @@ pub enum TransmissionKind {
     /// `odbierz` / `odrzuc` / `rozlacz`: odpowiedź kontrolna
     /// z jawnej komendy użytkownika.
     ExplicitControl,
+    /// `rtt wlacz`: jawne włączenie RTT (tekstu na żywo) jest
+    /// zgodą nadawcy na ten strumień do `rtt wylacz`,
+    /// rozłączenia albo `zgoda wylacz`. Ramki RTT i stan
+    /// `rtt_state` idą tylko w zaakceptowanym połączeniu ze
+    /// znajomym i tylko, gdy oba końce włączyły RTT.
+    ExplicitRtt,
+    /// Jawne uruchomienie WebRTC przez użytkownika jest
+    /// zgodą nadawcy na ten strumień (sygnalizacja SDP/ICE
+    /// tylko do znajomego po akceptacji) do zamknięcia,
+    /// rozłączenia albo `zgoda wylacz`.
+    ExplicitWebRtc,
     /// Opróżnianie kolejki myśli przez mechanizm w tle
     /// (po czasie), nie przy akceptacji odbiorcy.
     QueuedThought,
@@ -94,6 +109,8 @@ impl TransmissionKind {
                 | TransmissionKind::ExplicitMessage
                 | TransmissionKind::ExplicitChatbot
                 | TransmissionKind::ExplicitControl
+                | TransmissionKind::ExplicitRtt
+                | TransmissionKind::ExplicitWebRtc
         )
     }
 
@@ -120,6 +137,12 @@ impl TransmissionKind {
             }
             TransmissionKind::ExplicitControl => {
                 "odpowiedź z jawnej komendy (odbierz/odrzuc/rozlacz)"
+            }
+            TransmissionKind::ExplicitRtt => {
+                "RTT z jawnego włączenia (rtt wlacz)"
+            }
+            TransmissionKind::ExplicitWebRtc => {
+                "WebRTC z jawnego uruchomienia użytkownika"
             }
             TransmissionKind::QueuedThought => {
                 "automatyczne opróżnianie kolejki myśli"

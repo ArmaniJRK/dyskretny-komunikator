@@ -13,6 +13,14 @@
 //! alternatywne (`dodaj telefon`, `id telefon`), a `zadzwon`
 //! przyjmuje id, adres sieciowy i numer telefonu.
 //!
+//! RTT (`rtt wlacz|wylacz|status`, `rtt <tekst>`): tekst
+//! na żywo znak po znaku tylko w zaakceptowanym połączeniu,
+//! domyślnie wyłączony u obu stron. Demo ma jedną sesję,
+//! więc jak przy `odbierz` (symulowana akceptacja drugiej
+//! strony) włączenie RTT symuluje też włączenie u rozmówcy
+//! i mówi o tym wprost; w prawdziwej sesji oba końce
+//! włączają RTT osobno.
+//!
 //! Chatbot (`chatbot wlacz|wylacz|status`, `chatbot <tekst>`,
 //! `wiadomosc do chatbota <tekst>`) to wyraźnie oznaczony
 //! bot, nie człowiek ani znajomy, domyślnie wyłączony;
@@ -281,6 +289,64 @@ fn main() {
                         "Użycie: zgoda wlacz | zgoda wylacz | \
                          zgoda status"
                     ),
+                }
+            }
+            Command::RttControl { argument } => {
+                match argument.as_str() {
+                    "wlacz" | "on" | "enable" => {
+                        match session.set_rtt_enabled(true) {
+                            Ok(_) => {
+                                // Demo: jedna sesja, więc jak przy
+                                // odbierz symulujemy drugą stronę
+                                // — rozmówca też włącza RTT.
+                                session.on_rtt_state(true);
+                                println!(
+                                    "RTT włączony (tekst na żywo).                                      Demo: rozmówca też włączył                                      RTT; w prawdziwej sesji oba                                      końce włączają osobno."
+                                );
+                            }
+                            Err(error) => println!("{error}"),
+                        }
+                    }
+                    "wylacz" | "off" | "disable" => {
+                        match session.set_rtt_enabled(false) {
+                            Ok(_) => println!(
+                                "RTT wyłączony, historia sesji                                  wyczyszczona."
+                            ),
+                            Err(error) => println!("{error}"),
+                        }
+                    }
+                    _ => {
+                        let status = session.rtt_status();
+                        println!(
+                            "RTT: u Ciebie {}, u rozmówcy {},                              aktywny: {}. Bieżąca linia                              rozmówcy: {:?}, historia: {} linii.",
+                            if status.local_enabled {
+                                "WŁĄCZONY"
+                            } else {
+                                "WYŁĄCZONY (domyślnie)"
+                            },
+                            if status.peer_enabled {
+                                "WŁĄCZONY"
+                            } else {
+                                "WYŁĄCZONY (domyślnie)"
+                            },
+                            if status.active { "TAK" } else { "NIE" },
+                            status.current,
+                            status.history.len()
+                        );
+                    }
+                }
+            }
+            Command::RttText { text } => {
+                match session.send_rtt_text(&text) {
+                    Ok(sent) => {
+                        match session.send_rtt_newline() {
+                            Ok(_) => println!(
+                                "RTT na żywo do bakita ({sent}                                  znaków + newline): {text}"
+                            ),
+                            Err(error) => println!("{error}"),
+                        }
+                    }
+                    Err(error) => println!("{error}"),
                 }
             }
             Command::ChatbotControl { argument } => {

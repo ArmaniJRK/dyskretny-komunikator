@@ -75,7 +75,7 @@ pub const ALLOWED_STRING_VALUES: &[(&str, &[&str])] = &[
         "mode",
         &["cloned_voice", "piper_cloned_voice", "system_tts", "text"],
     ),
-    ("source", &["typed", "file", "external"]),
+    ("source", &["typed", "file", "external", "chatbot"]),
     ("direction", &["out", "in", "local"]),
     (
         "length_bucket",
@@ -107,6 +107,8 @@ pub const KNOWN_EVENTS: &[&str] = &[
     "voice.channel",
     "voice.delivery",
     "message.text",
+    "chatbot.message",
+    "rtt.frame",
 ];
 
 /// Wartość atrybutu telemetrii przed sanityzacją. `Bool`
@@ -364,6 +366,30 @@ impl Telemetry {
         all.extend(attributes.iter().cloned());
         let clean = sanitize_attributes(&all);
         self.emit(event, clean, None);
+        true
+    }
+
+    /// Zdarzenie ramki RTT (`rtt.frame`): WYŁĄCZNIE kierunek
+    /// i przedział długości, bez treści tekstu na żywo, bez
+    /// nazw/identyfikatorów i bez wyniku. Wyłączona
+    /// telemetria albo kierunek spoza `out`/`in` nic nie
+    /// zapisuje; zwraca, czy rekord powstał.
+    pub fn record_rtt_frame(
+        &mut self,
+        direction: &str,
+        length_chars: usize,
+    ) -> bool {
+        if !self.active() || !matches!(direction, "out" | "in") {
+            return false;
+        }
+        let clean = sanitize_attributes(&[
+            ("direction", TelemetryValue::from(direction)),
+            (
+                "length_bucket",
+                TelemetryValue::from(length_bucket(length_chars)),
+            ),
+        ]);
+        self.emit("rtt.frame", clean, None);
         true
     }
 

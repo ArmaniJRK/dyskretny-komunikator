@@ -62,6 +62,26 @@ REGUŁA CHATBOTA:
     do jego dostawcy; Ollama lokalnie zostaje na urządzeniu.
     Klucz API tylko ze zmiennej środowiskowej, nigdy w repo.
 
+REGUŁA RTT (REAL-TIME TEXT):
+    Tekst na żywo znak po znaku w zaakceptowanym połączeniu ze
+    znajomym, jak opcja połączeń RTT w telefonie (rtt.py, wzorzec
+    RFC 4103, własna implementacja w protokole komunikatora, nie
+    zgodność z operatorem). Domyślnie wyłączony u obu stron;
+    jawne rtt wlacz to zgoda nadawcy na ten strumień, odbiorca
+    i nadawca wyłączają w każdej chwili (rtt wylacz), historia
+    tylko w sesji. Chatbot RTT nie dotyczy.
+
+REGUŁA WEBRTC:
+    Transport WebRTC (--transport webrtc, webrtc_transport.py,
+    opcjonalny aiortc) do rozmów poza LAN: ICE przechodzi przez
+    NAT, a STUN/TURN są tylko takie, jakie użytkownik sam poda
+    (--stun-url/--turn-url albo zmienne COMMUNICATOR_STUN_URL /
+    COMMUNICATOR_TURN_URL); żaden obcy serwer domyślnie.
+    Sygnalizacja SDP/ICE idzie istniejącym szyfrowanym kanałem
+    sesji tylko do znajomego i dopiero po akceptacji połączenia;
+    bramka zgody nadawcy i kanał odbiorcy obowiązują. Bez aiortc
+    komunikator działa jak dotychczas (UDP/Tor/Redis).
+
 REGUŁA ID UŻYTKOWNIKA:
     Podstawowe ID użytkownika to adres sieciowy (MAC/IP/pager itd.),
     jak pager bez numeru telefonu: np. pager:1234567 (CAP code
@@ -128,6 +148,10 @@ from chatbot import (
     ChatbotSession,
 )
 from opus_codec import OpusCodec
+from rtt import RttChannel, RttError, RttFrame
+from webrtc_transport import (
+    WebRtcConfig, WebRtcError, WebRtcTransport, WebRtcUnavailable,
+)
 from piper_tts import PiperError, PiperTTS
 from sender_consent import (
     CATEGORY_CALL_QUEUE,
@@ -203,7 +227,8 @@ KIND_CONTROL = 1
 # Tylko komunikaty połączenia i wiadomości. Żadnych zdalnych komend
 # ustawień: obcy nie ingeruje w cudzą książkę ani system.
 CONTROL_TYPES = {"invite", "ringing", "accept", "reject", "busy", "end",
-                 "message", "text", "text_ack"}
+                 "message", "text", "text_ack", "rtt", "rtt_state",
+                 "webrtc_signal"}
 MAX_TEXT_MESSAGE_CHARS = 1000
 SAMPLE_RATE = 16_000     # Hz; dla mowy to rozsądny kompromis
 # Wybór backendu TTS dla myśli/powiedz (--tts / COMMUNICATOR_TTS).
@@ -372,6 +397,11 @@ def command_help_text() -> str:
                  "(też: mysl do chatbota,")
     lines.append("                            chatbot <tekst>, zadzwon "
                  "do chatbota = włącz i pisz)")
+    lines.append("  rtt wlacz|wylacz|status   RTT: tekst na żywo znak po "
+                 "znaku w połączeniu")
+    lines.append("                            (domyślnie wyłączony u obu "
+                 "stron; rtt <tekst> pisze")
+    lines.append("                            na żywo i zamyka linię)")
     lines.append("  wiadomosc <tekst>         wiadomość tekstowa do "
                  "wybranego znajomego (też: napisz <tekst>,")
     lines.append("                            wiadomosc do <znajomy> <tekst>)")
@@ -465,6 +495,22 @@ def parse_thought_command(text: str, users=()) -> ParsedCommand | None:
         # "Połączenie" z botem to włączenie go przez właściciela;
         # bot nie dzwoni pierwszy i nie jest znajomym z książki.
         return ParsedCommand("chatbot", argument="on")
+
+    if normalized[0] == "rtt":
+        # RTT: tekst na żywo w zaakceptowanym połączeniu.
+        # rtt wlacz|wylacz|status albo rtt <tekst> (na żywo+linia).
+        if len(normalized) == 1:
+            return ParsedCommand("rtt", argument="status")
+        choice = normalized[1]
+        if choice in ("wlacz", "on", "enable", "tak"):
+            return ParsedCommand("rtt", argument="on")
+        if choice in ("wylacz", "off", "disable", "nie", "stop"):
+            return ParsedCommand("rtt", argument="off")
+        if choice in ("status", "stan"):
+            return ParsedCommand("rtt", argument="status")
+        message = " ".join(tokens[1:]).strip()
+        return (ParsedCommand("rtt_text", text=message)
+                if message else None)
 
     if normalized[0] == "powiedz":
         message = " ".join(tokens[1:]).strip()
@@ -2769,7 +2815,9 @@ class Communicator:
                  piper_tts=None,
                  telemetry: Telemetry | None = None,
                  sender_consent: SenderConsentGate | None = None,
-                 chatbot: ChatbotSession | None = None
+                 chatbot: ChatbotSession | None = None,
+                 webrtc_config: WebRtcConfig | None = None,
+                 webrtc_factory=None
                  ) -> None:
         self.address_book = address_book
         self.address_book_path = address_book_path
@@ -2794,6 +2842,20 @@ class Communicator:
             self.chatbot.enabled = True
         self._ptt_consent_token = None
         self._voice_consent_tokens: set = set()
+        # RTT (rtt.py): tekst na żywo w zaakceptowanym połączeniu,
+        # domyślnie wyłączony u obu stron. Token zgody nadawcy na
+        # strumień wydaje jawna komenda rtt wlacz; zgoda wylacz,
+        # rozłączenie i zmiana rozmówcy gaszą RTT i historię.
+        self.rtt = RttChannel()
+        self._rtt_consent_token = None
+        # WebRTC (webrtc_transport.py): transport poza LAN,
+        # tworzony dopiero po akceptacji połączenia. STUN/TURN
+        # tylko z konfiguracji użytkownika, żaden obcy serwer
+        # domyślnie; bez aiortc niedostępny z jasnym powodem.
+        self.webrtc_config = webrtc_config
+        self._webrtc_factory = webrtc_factory
+        self.webrtc: WebRtcTransport | None = None
+        self._webrtc_consent_token = None
         # Egzekwowanie reguły: bez wpisu "znajomy" nie ma połączenia.
         self.peer_user = address_book.require_friend(peer_user_id)
         self.peer = peer or self.peer_user.endpoint()
@@ -2996,6 +3058,10 @@ class Communicator:
         # Historia rozmowy z chatbotem też znika: zgoda wylacz
         # to natychmiastowy stop transmisji wychodzących.
         self.chatbot.clear_history()
+        # RTT też gaśnie natychmiast, historia znika.
+        self._rtt_consent_token = None
+        self.rtt.reset()
+        self._close_webrtc()
         # Ramki audio czekające na wysyłkę też znikają.
         while True:
             try:
@@ -3099,6 +3165,258 @@ class Communicator:
                   + ". Komendy: chatbot wlacz | chatbot wylacz | "
                     "wiadomosc do chatbota <tekst>.")
 
+
+    # -- RTT: tekst na żywo w zaakceptowanym połączeniu -------------------
+
+    def set_rtt_enabled(self, enabled: bool) -> dict:
+        """rtt wlacz/wylacz właściciela lokalnego systemu.
+
+        Włączenie tylko w zaakceptowanym połączeniu ze znajomym;
+        jawna komenda to zgoda nadawcy na ten strumień (token na
+        ramki RTT tego połączenia). Wyłączenie zatrzymuje strumień
+        natychmiast, czyści bieżący tekst i historię i zgłasza
+        rozmówcy rtt_state off, żeby jego nadawanie też stanęło.
+        """
+        if enabled:
+            if not self.call.audio_allowed or not self.call.call_id:
+                print("RTT: brak zaakceptowanego połączenia. "
+                      "Najpierw zadzwon do znajomego i poczekaj "
+                      "na akceptację, potem rtt wlacz.")
+                return self.rtt_status()
+            if not self.address_book.can_connect(self.peer_user.id):
+                print("RTT: tylko aktywny znajomy z książki "
+                      "adresowej.")
+                return self.rtt_status()
+            self.rtt.set_local_enabled(True)
+            self._rtt_consent_token = \
+                self.sender_consent.issue_explicit(
+                    "rtt", peer_id=self.peer_user.id,
+                    payload=("rtt-stream", self.call.call_id))
+            sent = self._send_control(
+                "rtt_state", self.call.call_id,
+                extra={"rtt_enabled": True},
+                consent_token=self._control_token(
+                    "rtt_state", self.call.call_id),
+                consent_payload=("rtt_state", self.call.call_id,
+                                 None, False, None))
+            print("RTT włączony u Ciebie. Znaki pójdą na żywo, "
+                  "gdy rozmówca też włączy RTT u siebie "
+                  "(rtt wlacz). Wyłączenie: rtt wylacz."
+                  if sent else
+                  "RTT: nie udało się zgłosić włączenia "
+                  "rozmówcy (brak zgody nadawcy).")
+        else:
+            was_enabled = self.rtt.local_enabled
+            self.rtt.set_local_enabled(False)
+            if self._rtt_consent_token is not None:
+                self.sender_consent.revoke(self._rtt_consent_token)
+                self._rtt_consent_token = None
+            if was_enabled and self.call.call_id:
+                self._send_control(
+                    "rtt_state", self.call.call_id,
+                    extra={"rtt_enabled": False},
+                    consent_token=self._control_token(
+                        "rtt_state", self.call.call_id),
+                    consent_payload=("rtt_state", self.call.call_id,
+                                     None, False, None))
+            print("RTT wyłączony. Strumień zatrzymany, bieżący "
+                  "tekst i historia RTT wyczyszczone.")
+        return self.rtt_status()
+
+    def rtt_status(self) -> dict:
+        status = self.rtt.status()
+        status["connected"] = bool(self.call.audio_allowed)
+        return status
+
+    def _rtt_ready(self) -> bool:
+        if not self.call.audio_allowed or not self.call.call_id:
+            print("RTT: brak zaakceptowanego połączenia, nic "
+                  "nie wysłano.")
+            return False
+        if not self.address_book.can_connect(self.peer_user.id):
+            print("RTT: tylko aktywny znajomy z książki adresowej.")
+            return False
+        if not self.rtt.local_enabled:
+            print("RTT wyłączony u Ciebie. Włącz: rtt wlacz.")
+            return False
+        if not self.rtt.peer_enabled:
+            print("RTT: rozmówca nie włączył RTT u siebie, nic "
+                  "nie wysłano.")
+            return False
+        return True
+
+    def _send_rtt_frame(self, frame: RttFrame) -> bool:
+        sent = self._send_control(
+            "rtt", self.call.call_id,
+            text=frame.text or None,
+            extra={"rtt_seq": frame.seq, "rtt_op": frame.op,
+                   "rtt_count": frame.count},
+            consent_token=self._rtt_consent_token,
+            consent_kind="rtt",
+            consent_payload=("rtt-stream", self.call.call_id),
+            consent_consume=False)
+        if sent:
+            self.telemetry.record(
+                "rtt.frame", "sent", direction="out",
+                length_bucket=telemetry_length_bucket(
+                    len(frame.text)))
+        return sent
+
+    def send_rtt_text(self, text: str) -> int:
+        """Znaki RTT na żywo; zwraca liczbę wysłanych ramek."""
+        if not self._rtt_ready():
+            return 0
+        try:
+            frames = self.rtt.make_insert_frames(text or "")
+        except RttError as exc:
+            print(exc)
+            return 0
+        sent = 0
+        for frame in frames:
+            if not self._send_rtt_frame(frame):
+                print("RTT zablokowane: brak zgody nadawcy na "
+                      "ten strumień (rtt wlacz).")
+                break
+            sent += 1
+        return sent
+
+    def send_rtt_backspace(self, count: int = 1) -> bool:
+        if not self._rtt_ready():
+            return False
+        return self._send_rtt_frame(
+            self.rtt.make_backspace_frame(count))
+
+    def send_rtt_newline(self) -> bool:
+        if not self._rtt_ready():
+            return False
+        return self._send_rtt_frame(self.rtt.make_newline_frame())
+
+    def _rtt_command(self, parsed: ParsedCommand) -> None:
+        if parsed.command == "rtt_text":
+            if self.send_rtt_text(parsed.text or ""):
+                self.send_rtt_newline()
+                print(f"Ty (RTT na żywo): {parsed.text}")
+        elif parsed.argument == "on":
+            self.set_rtt_enabled(True)
+        elif parsed.argument == "off":
+            self.set_rtt_enabled(False)
+        else:
+            status = self.rtt_status()
+            print("RTT: u Ciebie "
+                  + ("włączony" if status["local_enabled"]
+                     else "wyłączony")
+                  + ", u rozmówcy "
+                  + ("włączony" if status["peer_enabled"]
+                     else "wyłączony")
+                  + (", strumień aktywny" if status["active"]
+                     else "")
+                  + ". Komendy: rtt wlacz | rtt wylacz | "
+                    "rtt <tekst>.")
+
+
+    # -- WebRTC: transport poza LAN, sygnalizacja kanałem sesji ----------
+
+    def _start_webrtc(self, *, initiator: bool) -> None:
+        """Start WebRTC dopiero po akceptacji połączenia.
+
+        Sygnalizacja SDP/ICE idzie szyfrowanym kanałem kontrolnym
+        sesji tylko do tego znajomego; STUN/TURN tylko z
+        konfiguracji użytkownika (webrtc_config / zmienne
+        COMMUNICATOR_STUN_URL, COMMUNICATOR_TURN_URL), żaden obcy
+        serwer domyślnie. Jawna komenda zadzwon/odbierz to zgoda
+        na tę rozmowę (token bramki nadawcy); zgoda wylacz zamyka
+        transport. Bez aiortc: jasny powód, rozmowa działa dalej
+        dotychczasowym transportem sygnalizacji/tekstu.
+        """
+        if self.transport != "webrtc":
+            return
+        if not self.call.audio_allowed or not self.call.call_id:
+            return
+        if self.webrtc is not None:
+            return
+        call_id = self.call.call_id
+        token = self.sender_consent.issue_explicit(
+            "webrtc", peer_id=self.peer_user.id,
+            payload=("webrtc", call_id))
+        self._webrtc_consent_token = token
+
+        def send_signal(signal: dict) -> None:
+            self._send_control(
+                "webrtc_signal", call_id, extra={"signal": signal},
+                consent_token=token, consent_kind="webrtc",
+                consent_payload=("webrtc", call_id),
+                consent_consume=False)
+
+        def can_connect(peer_id: str) -> bool:
+            return (peer_id == self.peer_user.id
+                    and self.address_book.can_connect(peer_id)
+                    and self.call.audio_allowed
+                    and self.call.call_id == call_id)
+
+        def on_audio(pcm: bytes) -> None:
+            self.voice_router.deliver_pcm(
+                pcm, sender_id=self.peer_user.id,
+                can_connect=can_connect(self.peer_user.id),
+                audio_allowed=self.call.audio_allowed)
+
+        def on_text(text: str) -> None:
+            print(f"\nWebRTC tekst {self.peer_user.display_name}: "
+                  f"{text}")
+
+        def on_state(state: str) -> None:
+            print(f"WebRTC: stan {state}.")
+
+        transport = WebRtcTransport(
+            self.peer_user.id,
+            send_signal=send_signal,
+            can_connect=can_connect,
+            audio_allowed=lambda peer_id: (
+                can_connect(peer_id)
+                and self.voice_router.channel(
+                    self.voice_router.preferred).enabled),
+            on_audio_frame=on_audio,
+            on_text=on_text,
+            on_state=on_state,
+            config=self.webrtc_config or WebRtcConfig.from_env(),
+            local_id=self.address_book.self_user.id,
+            peer_connection_factory=self._webrtc_factory)
+        transport.attach_consent_gate(self.sender_consent, token)
+        self.webrtc = transport
+        if not transport.available:
+            print(f"WebRTC niedostępne: "
+                  f"{transport.unavailable_reason}. Zainstaluj "
+                  "opcjonalną zależność: pip install -r "
+                  "requirements-webrtc.txt. Sygnalizacja i tekst "
+                  "działają jak dotychczas.")
+            return
+        if initiator:
+            try:
+                transport.start_offer()
+            except (WebRtcError, ValueError) as exc:
+                print(f"WebRTC: {exc}")
+
+    def _close_webrtc(self) -> None:
+        if self.webrtc is not None:
+            try:
+                self.webrtc.close()
+            except Exception:
+                pass
+            self.webrtc = None
+        if self._webrtc_consent_token is not None:
+            self.sender_consent.revoke(self._webrtc_consent_token)
+            self._webrtc_consent_token = None
+
+    def webrtc_status(self) -> dict:
+        if self.transport != "webrtc":
+            return {"transport": self.transport, "state": "off"}
+        if self.webrtc is None:
+            return {"transport": "webrtc", "state": "idle",
+                    "available": None}
+        return {"transport": "webrtc",
+                "state": self.webrtc.state,
+                "available": self.webrtc.available,
+                "reason": self.webrtc.unavailable_reason}
+
     def _sender_consent_command(self, parsed: ParsedCommand) -> None:
         if parsed.argument == "on":
             self.set_sender_consent(True)
@@ -3161,6 +3479,9 @@ class Communicator:
         # Myśli zakolejkowane do poprzedniego znajomego nie mogą
         # pójść do innego rozmówcy.
         self._clear_thought_queue("zmiana rozmówcy")
+        self._rtt_consent_token = None
+        self.rtt.reset()
+        self._close_webrtc()
         pair_passphrase = resolve_passphrase(
             peer_user, self._fallback_passphrase)
         if not pair_passphrase:
@@ -3197,7 +3518,11 @@ class Communicator:
                       msg_id: str | None = None,
                       consent_token=None,
                       automatic_category: str | None = None,
-                      protocol_response: bool = False) -> bool:
+                      protocol_response: bool = False,
+                      extra: dict | None = None,
+                      consent_payload=None,
+                      consent_consume: bool = True,
+                      consent_kind: str | None = None) -> bool:
         """Jedyne miejsce wysyłki komunikatów kontrolnych: bramka
         zgody nadawcy egzekwowana przed wysyłką.
 
@@ -3211,9 +3536,12 @@ class Communicator:
         gate = self.sender_consent
         if consent_token is not None:
             allowed = gate.authorize_explicit(
-                consent_token, message_type,
+                consent_token, consent_kind or message_type,
                 peer_id=self.peer_user.id,
-                payload=(message_type, call_id, text, voice, msg_id))
+                payload=(consent_payload if consent_payload is not None
+                         else (message_type, call_id, text, voice,
+                               msg_id)),
+                consume=consent_consume)
         elif automatic_category is not None:
             allowed = gate.allows_automatic(automatic_category)
         elif protocol_response:
@@ -3239,6 +3567,8 @@ class Communicator:
             message["voice"] = True
         if msg_id is not None:
             message["msg_id"] = msg_id
+        if extra:
+            message.update(extra)
         with self._control_lock:
             packet = self.cipher.encrypt_control(
                 self._control_sequence, message)
@@ -3377,6 +3707,7 @@ class Communicator:
             consent_token=self._control_token("accept", call_id))
         print("Połączenie zaakceptowane. Enter = nadawanie PTT, "
               "e = zakończ.")
+        self._start_webrtc(initiator=False)
         self._flush_thought_queue()
 
     def reject_call(self) -> None:
@@ -3391,6 +3722,9 @@ class Communicator:
             "reject", call_id,
             consent_token=self._control_token("reject", call_id))
         self._clear_thought_queue("połączenie odrzucone")
+        self._rtt_consent_token = None
+        self.rtt.reset()
+        self._close_webrtc()
         print("Połączenie odrzucone. Stan: disabled.")
 
     def end_call(self, *, notify: bool = True,
@@ -3402,6 +3736,9 @@ class Communicator:
         (komunikat bez treści, blokowany po zgoda wylacz)."""
         call_id = self.call.end()
         self.chatbot.clear_history()  # historia bota tylko w sesji
+        self._rtt_consent_token = None
+        self.rtt.reset()
+        self._close_webrtc()  # historia RTT tylko w sesji
         self.call_queue = []  # rozlacz przerywa też kolejkę "all"
         self._clear_thought_queue("połączenie zakończone")
         self._stop_ptt()
@@ -3896,6 +4233,7 @@ class Communicator:
                 self.telemetry.record("call.remote_accept", "accepted")
                 print(f"\n{self.peer_user.display_name} zaakceptował(a) "
                       "połączenie. Enter = nadawanie PTT, e = zakończ.")
+                self._start_webrtc(initiator=True)
                 self._flush_thought_queue()
         elif message_type == "text":
             # Wiadomość tekstowa: tylko wybrany znajomy (sprawdzone
@@ -3961,6 +4299,59 @@ class Communicator:
                         threading.Thread(
                             target=speak_announcement, args=(text,),
                             daemon=True).start()
+        elif message_type == "rtt_state":
+            # Stan RTT rozmówcy: tylko w zaakceptowanym połączeniu
+            # ze znajomym (nadawca sprawdzony wyżej). Wyłączenie
+            # u odbiorcy zatrzymuje nasze nadawanie natychmiast.
+            if self.call.audio_allowed \
+                    and call_id == self.call.call_id:
+                enabled = bool(message.get("rtt_enabled"))
+                self.rtt.set_peer_enabled(enabled)
+                print(f"\nRTT u rozmówcy "
+                      f"{'włączony' if enabled else 'wyłączony'}."
+                      + ("" if enabled or not self.rtt.local_enabled
+                         else " Twoje nadawanie RTT zatrzymane."))
+        elif message_type == "rtt":
+            # Ramka RTT: znajomy, akceptacja i lokalne włączenie
+            # odbiorcy; inaczej cisza, nic się nie wyświetla.
+            # Awaria RTT nie zrywa rozmowy głosowej.
+            if not (self.call.audio_allowed
+                    and call_id == self.call.call_id
+                    and self.rtt.local_enabled
+                    and self.address_book.can_connect(
+                        self.peer_user.id)):
+                return
+            try:
+                frame = RttFrame.from_dict(message)
+            except (RttError, ValueError, TypeError):
+                return
+            self.rtt.set_peer_enabled(True)
+            snapshot = self.rtt.apply_frame(frame)
+            if snapshot is not None:
+                self.telemetry.record(
+                    "rtt.frame", "delivered", direction="in",
+                    length_bucket=telemetry_length_bucket(
+                        len(frame.text)))
+                print(f"\rRTT {self.peer_user.display_name}: "
+                      f"{snapshot.current}", end="", flush=True)
+                if frame.op == "newline" and snapshot.history:
+                    print(f"\nRTT {self.peer_user.display_name}: "
+                          f"{snapshot.history[-1]}")
+        elif message_type == "webrtc_signal":
+            # Sygnalizacja WebRTC tylko od znajomego i po
+            # akceptacji; transport sam sprawdza bramki.
+            if self.transport == "webrtc" \
+                    and self.call.audio_allowed \
+                    and call_id == self.call.call_id:
+                if self.webrtc is None:
+                    self._start_webrtc(initiator=False)
+                signal = message.get("signal")
+                if self.webrtc is not None \
+                        and isinstance(signal, dict):
+                    try:
+                        self.webrtc.handle_signal(signal)
+                    except (WebRtcError, ValueError) as exc:
+                        print(f"WebRTC sygnalizacja: {exc}")
         elif message_type in ("reject", "busy", "end"):
             if self.call.on_remote_end(call_id):
                 self.telemetry.record(
@@ -3968,6 +4359,8 @@ class Communicator:
                     {"reject": "rejected", "busy": "busy",
                      "end": "ended"}[message_type])
                 self._stop_ptt()
+                self._rtt_consent_token = None
+                self.rtt.reset()
                 self._clear_thought_queue(
                     "połączenie zakończone przez rozmówcę")
                 label = {"reject": "odrzucił(a) połączenie",
@@ -4178,6 +4571,13 @@ class Communicator:
                 token, kind, peer_id=self.peer_user.id,
                 payload=payload, consume=False):
             return False
+        if self.transport == "webrtc":
+            # Audio WebRTC (PCM16) tylko przy połączonym peerze;
+            # bez połączenia ramka znika, bez cichego fallbacku
+            # na UDP poza NAT.
+            if self.webrtc is None or not self.webrtc.is_connected:
+                return False
+            return bool(self.webrtc.send_audio_frame(pcm))
         encoded = self.opus.encode(pcm) if self.opus else pcm
         packet = self.cipher.encrypt_frame(self._sequence, encoded)
         self._sequence += 1
@@ -4555,6 +4955,8 @@ class Communicator:
             self._sender_consent_command(parsed)
         elif command in ("chatbot", "chatbot_ask"):
             self._chatbot_command(parsed)
+        elif command in ("rtt", "rtt_text"):
+            self._rtt_command(parsed)
         elif command == "text":
             self._send_chat_command(parsed)
         elif command == "record_voice_sample":
@@ -4650,6 +5052,8 @@ class Communicator:
                 self._sender_consent_command(parsed)
             elif command in ("chatbot", "chatbot_ask"):
                 self._chatbot_command(parsed)
+            elif command in ("rtt", "rtt_text"):
+                self._rtt_command(parsed)
             elif command == "say":
                 self.send_text_message(parsed.text or "")
             elif command == "thought":
@@ -4996,11 +5400,25 @@ def main(argv: list[str] | None = None) -> int:
                         help="sygnalizacja Redis: presence z TTL i "
                              "skrzynka zaproszeń z ACK "
                              "(np. redis://127.0.0.1:6379/0)")
-    parser.add_argument("--transport", choices=["udp", "tor"],
+    parser.add_argument("--transport", choices=["udp", "tor", "webrtc"],
                         default="udp",
-                        help="reguła transport-tor: ruch przez sieć Tor "
-                             "(SOCKS5 127.0.0.1:9050, adres .onion "
-                             "znajomego) zamiast bezpośredniego UDP")
+                        help="transport: udp (domyślnie), tor (reguła "
+                             "transport-tor: SOCKS5 127.0.0.1:9050, "
+                             "adres .onion znajomego) albo webrtc "
+                             "(rozmowy poza LAN przez NAT, opcjonalny "
+                             "aiortc, sygnalizacja kanałem sesji "
+                             "tylko do znajomego po akceptacji)")
+    parser.add_argument("--stun-url", default=None,
+                        help="własny serwer STUN dla WebRTC, np. "
+                             "stun:stun.example.org:3478 (domyślnie "
+                             "żaden obcy serwer; też zmienna "
+                             "COMMUNICATOR_STUN_URL)")
+    parser.add_argument("--turn-url", default=None,
+                        help="własny serwer TURN dla WebRTC, np. "
+                             "turn:turn.example.org:3478 (domyślnie "
+                             "żaden; też COMMUNICATOR_TURN_URL, "
+                             "login COMMUNICATOR_TURN_USERNAME, "
+                             "hasło tylko COMMUNICATOR_TURN_CREDENTIAL)")
     parser.add_argument("--codec", choices=["opus", "pcm"], default="opus",
                         help="kodek audio: opus (~24 kbit/s, wymaga "
                              "opuslib) albo pcm (bez kompresji)")
@@ -5600,6 +6018,18 @@ def main(argv: list[str] | None = None) -> int:
             spam_kick_seconds=args.spam_kick_seconds,
             stealth=args.stealth and not args.no_stealth,
             transport=args.transport,
+            webrtc_config=WebRtcConfig(
+                stun_urls=tuple(
+                    u.strip() for u in (args.stun_url or "").split(",")
+                    if u.strip()),
+                turn_urls=tuple(
+                    u.strip() for u in (args.turn_url or "").split(",")
+                    if u.strip()),
+                turn_username=os.environ.get(
+                    "COMMUNICATOR_TURN_USERNAME"),
+                turn_credential=os.environ.get(
+                    "COMMUNICATOR_TURN_CREDENTIAL"))
+            if (args.stun_url or args.turn_url) else None,
             redis_signaling=redis_signaling,
             asr_engine=args.asr_engine or ("vosk" if args.asr else None),
             voice_isolator=args.voice_isolator,

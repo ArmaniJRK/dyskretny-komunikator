@@ -12,6 +12,66 @@ call.
 
 ## 2026-12-23
 
+- **RTT — real-time text, character by character** (`rtt.py`,
+  `communicator.py`, `gui.py`, Rust/Node/Kotlin cores, Android):
+  like the RTT call option on a phone, characters appear on the
+  receiver's side while being typed in an accepted call with a
+  friend. Off by default on both sides; `rtt wlacz` on both,
+  `rtt wylacz` at any time stops the stream immediately,
+  `rtt status`, `rtt <text>` in the terminal, a live field in
+  the GUI and in the Android app. Explicit enabling is the
+  sender's consent to this stream, nothing before acceptance or
+  to a stranger, history only in the session, telemetry without
+  content (`rtt.frame`). Sequenced frames, ordering and
+  duplicates handled, limits chunk 32 / line 1000 / rate 100
+  characters/s. RFC 4103 as the model, our own implementation
+  in the communicator protocol, not carrier compatibility; the
+  chatbot is not part of RTT. Android system RTT is only a
+  note/interface, untested.
+
+- **WebRTC outside the LAN** (`webrtc_transport.py`,
+  `--transport webrtc`, Rust/Node/Kotlin cores): ICE through NAT,
+  STUN/TURN only from user configuration (`--stun-url`,
+  `--turn-url`, `COMMUNICATOR_STUN_URL` /
+  `COMMUNICATOR_TURN_URL` etc.), no third-party server by
+  default, SDP/ICE signalling over the encrypted session channel
+  only to the friend after acceptance, sender consent gate and
+  receiver channel apply, `zgoda wylacz` closes the transport.
+  The real Python stack is optional aiortc
+  (`requirements-webrtc.txt`); without it the communicator works
+  as before. The cores carry an interface with a fake backend;
+  a real stack needs an external library and is marked
+  unavailable. Real NAT/TURN and a two-device call are untested
+  without a user server.
+
+- **Android finished in code** (`android/`): address book with
+  local storage, ring with accept/reject (audio only after
+  acceptance), physical PTT button (volume key, Bluetooth
+  button), Bluetooth audio, Opus via MediaCodec with PCM
+  fallback, live RTT field, sender consent and chatbot (labelled
+  bot) in the UI, build instructions in `android/README.md`.
+  A debug APK was built manually without Gradle (962 KB,
+  debug signature), not installed or tested on a device. The README "Next
+  steps" list is empty in code; only verification on real
+  hardware/user servers remains.
+
+
+- **Documentation cleanup: stale plans removed from the READMEs**
+  (README PL/EN, Rust/Node/Kotlin core READMEs,
+  `android/README.md`): the Opus codec and QR/X25519 pairing are
+  off "Next steps" because they are done (Opus the default at
+  about 24 kbit/s with a PCM fallback, the compression test
+  skipped without opuslib/libopus). The false "no Opus codec"
+  limitation is gone. Outside the LAN is now described honestly:
+  the Tor transport and Redis signalling already exist, WebRTC/
+  TURN for direct UDP through NAT is what is missing. Android is
+  described as a skeleton with an on-screen PTT button, Bluetooth
+  only as a permission, PCM instead of Opus in the app and an
+  unbuilt APK; only WebRTC/TURN and finishing Android remain in
+  the plans. Core translation tables fixed: the sender consent
+  gate and the chatbot have counterparts in all four languages,
+  not "to be ported".
+
 - **Chatbot as a separate bot contact** (`chatbot.py`,
   `communicator.py`, `gui.py`, Rust/Node/Kotlin cores): an option
   to talk to a chatbot, e.g. DeepSeek, another OpenAI-compatible

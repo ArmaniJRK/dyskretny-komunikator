@@ -1010,7 +1010,7 @@ fn telemetry_record_known_events_only_and_length_buckets() {
         assert_eq!(length_bucket(length), bucket, "długość {length}");
     }
     // Zamknięta lista zdarzeń jak w telemetry.py.
-    assert_eq!(KNOWN_EVENTS.len(), 16);
+    assert_eq!(KNOWN_EVENTS.len(), 18);
     for event in [
         "call.initiate",
         "thought.delivered",

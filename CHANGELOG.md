@@ -12,6 +12,62 @@ połączenia przez odbiorcę.
 
 ## 2026-12-23
 
+- **RTT — tekst na żywo znak po znaku** (`rtt.py`,
+  `communicator.py`, `gui.py`, rdzenie Rust/Node/Kotlin, Android):
+  jak opcja połączeń RTT w telefonie, znaki pojawiają się
+  u odbiorcy w trakcie pisania w zaakceptowanym połączeniu ze
+  znajomym. Domyślnie wyłączony u obu stron; `rtt wlacz` u obu,
+  `rtt wylacz` w każdej chwili zatrzymuje strumień natychmiast,
+  `rtt status`, `rtt <tekst>` w terminalu, pole na żywo w GUI
+  i w aplikacji Android. Jawne włączenie to zgoda nadawcy na ten
+  strumień, nic przed akceptacją ani do obcego, historia tylko
+  w sesji, telemetria bez treści (`rtt.frame`). Ramki
+  z numerami sekwencji, kolejność i duplikaty obsłużone, limity
+  chunk 32 / linia 1000 / tempo 100 znaków/s. Wzorzec RFC 4103,
+  własna implementacja w protokole komunikatora, nie zgodność
+  z operatorem; chatbot RTT nie dotyczy. Systemowe RTT Androida
+  tylko notatka/interfejs, nieprzetestowane.
+
+- **WebRTC poza LAN** (`webrtc_transport.py`, `--transport webrtc`,
+  rdzenie Rust/Node/Kotlin): ICE przez NAT, STUN/TURN tylko
+  z konfiguracji użytkownika (`--stun-url`, `--turn-url`,
+  `COMMUNICATOR_STUN_URL` / `COMMUNICATOR_TURN_URL` itd.), żaden
+  obcy serwer domyślnie, sygnalizacja SDP/ICE szyfrowanym
+  kanałem sesji tylko do znajomego po akceptacji, bramka zgody
+  nadawcy i kanał odbiorcy obowiązują, `zgoda wylacz` zamyka
+  transport. Prawdziwy stos w Pythonie to opcjonalny aiortc
+  (`requirements-webrtc.txt`); bez niego komunikator działa jak
+  dotychczas. Rdzenie mają interfejs z fałszywym backendem,
+  prawdziwy stos wymaga zewnętrznej biblioteki i jest oznaczony
+  jako niedostępny. Prawdziwy NAT/TURN i rozmowa dwóch urządzeń
+  nieprzetestowane bez serwera użytkownika.
+
+- **Android dokończony w kodzie** (`android/`): książka adresowa
+  z zapisem lokalnym, dzwonek z akceptacją/odrzuceniem (audio
+  dopiero po akceptacji), fizyczny przycisk PTT (klawisz
+  głośności, przycisk Bluetooth), audio Bluetooth, Opus przez
+  MediaCodec z fallbackiem PCM, pole RTT na żywo, zgoda nadawcy
+  i chatbot (bot oznaczony) w UI, instrukcja budowy
+  w `android/README.md`. APK debug zbudowane ręcznie bez Gradle (962 KB, podpis
+  debug), nieinstalowane ani nietestowane na urządzeniu.
+  Lista „Następne kroki” w README jest pusta w kodzie; zostają
+  tylko weryfikacje na prawdziwym sprzęcie/serwerach użytkownika.
+
+
+- **Porządek w dokumentacji: nieaktualne plany usunięte z README**
+  (README PL/EN, README rdzeni Rust/Node/Kotlin, `android/README.md`):
+  kodek Opus i parowanie QR/X25519 zdjęte z „Następnych kroków”,
+  bo są zrobione (Opus domyślny ok. 24 kbit/s z fallbackiem PCM,
+  test kompresji pomijany bez opuslib/libopus). Z ograniczeń zniknął
+  fałszywy „brak kodeka Opus”. Poza LAN opisane uczciwie: transport
+  Tor i sygnalizacja Redis już są, brakuje WebRTC/TURN dla
+  bezpośredniego UDP przez NAT. Android opisany jako szkielet
+  z ekranowym PTT, Bluetooth tylko jako uprawnienie, PCM zamiast
+  Opusa w aplikacji i niezbudowane APK; w planach zostały tylko
+  WebRTC/TURN i dokończenie Androida. Tabele tłumaczeń rdzeni
+  poprawione: bramka zgody nadawcy i chatbot mają odpowiedniki
+  we wszystkich czterech językach, nie „do przeportowania”.
+
 - **Chatbot jako osobny kontakt-bot** (`chatbot.py`,
   `communicator.py`, `gui.py`, rdzenie Rust/Node/Kotlin): opcja
   rozmowy z chatbotem, np. DeepSeek, innym endpointem zgodnym

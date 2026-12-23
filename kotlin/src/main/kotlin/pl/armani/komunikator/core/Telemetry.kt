@@ -67,6 +67,8 @@ val KNOWN_EVENTS: Set<String> = setOf(
     "thought.expired", "thought.cleared",
     "voice.synthesis", "voice.channel", "voice.delivery",
     "message.text",
+    // RTT: tylko direction i length_bucket, nigdy treść (Rtt.kt).
+    "rtt.frame",
 )
 
 /** Przedział długości tekstu zamiast dokładnej liczby znaków. */

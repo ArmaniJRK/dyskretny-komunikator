@@ -31,6 +31,13 @@
 // konfigurowalne zmiennymi (patrz README). Pytanie dostaje token
 // zgody na dokładnie tę treść do "chatbot"; bot nigdy nie pisze
 // pierwszy, odpowiedź jest oznaczona i głosem systemowym.
+//
+// RTT (rtt.js): tekst na żywo znak po znaku, tylko w
+// zaakceptowanym połączeniu ze znajomym, domyślnie wyłączony
+// u obu stron (rtt wlacz|wylacz|status, rtt <tekst> = na żywo
+// + newline). W demo włączenie symuluje też włączenie u
+// rozmówcy (jak odbierz symuluje akceptację) i jest tak
+// oznaczone w logu; prawdziwy rozmówca włącza RTT u siebie.
 
 import { createInterface } from 'node:readline';
 
@@ -112,7 +119,7 @@ class Demo {
   }
 
   #newSession(peerSelector) {
-    return new Session({
+    const session = new Session({
       book: this.book,
       peerSelector,
       transport: this.transport,
@@ -124,6 +131,22 @@ class Demo {
       telemetry: this.telemetry,
       consent: this.consent,
     });
+    // Zegar sesji demo to czas rzeczywisty (timeouty i limit
+    // tempa RTT 100 znaków/s); testy ustawiają setNow ręcznie.
+    session.setNow(Date.now() / 1000);
+    return session;
+  }
+
+  printRttStatus() {
+    const status = this.session.rttStatus();
+    console.log(
+      `RTT: u Ciebie ${status.localEnabled ? 'WŁĄCZONY' : 'wyłączony'}`
+      + `, u rozmówcy ${status.peerEnabled ? 'WŁĄCZONY' : 'wyłączony'}`
+      + `, wysyłka ${status.canSend ? 'TAK' : 'NIE'}`
+      + `, twoja linia: ${JSON.stringify(status.ownCurrent)}`
+      + `, linia rozmówcy: ${JSON.stringify(status.current)}`
+      + `, historia sesji: ${status.history.length} linii.`,
+    );
   }
 
   printConsent() {
@@ -172,6 +195,7 @@ class Demo {
 
   /** Wykonuje jedną komendę; zwraca false, gdy demo ma się skończyć. */
   async run(line) {
+    this.session.setNow(Date.now() / 1000);
     const parsed = parseCommand(line);
     switch (parsed.command) {
       case 'quit':
@@ -325,7 +349,11 @@ class Demo {
           );
         } else if (parsed.argument === 'disable') {
           const queuedBefore = this.session.thoughts.pending;
+          const rttWasEnabled = this.session.rttStatus().localEnabled;
           const { disabled } = this.consent.disable(parsed.text ?? 'all');
+          if (rttWasEnabled && !parsed.text) {
+            console.log('RTT wyłączony i wyczyszczony (zgoda wylacz).');
+          }
           if (disabled.includes('telemetry')) {
             this.telemetry.enabled = false;
           }
@@ -353,6 +381,35 @@ class Demo {
           );
         }
         this.printChatbotStatus();
+        break;
+      }
+      case 'rtt': {
+        if (parsed.argument === 'enable') {
+          this.session.setRttEnabled(true);
+          // Demo: druga strona też włącza RTT u siebie (jak
+          // odbierz symuluje akceptację); w prawdziwej sesji
+          // rozmówca robi to własną komendą rtt wlacz.
+          this.session.onRttState(true);
+          console.log(
+            'RTT włączony (demo: rozmówca też włączył u siebie). '
+            + 'Pisz: rtt <tekst>.',
+          );
+        } else if (parsed.argument === 'disable') {
+          this.session.setRttEnabled(false);
+          console.log(
+            'RTT wyłączony; bieżący tekst i historia wyczyszczone.',
+          );
+        }
+        this.printRttStatus();
+        break;
+      }
+      case 'rtt_send': {
+        const frames = this.session.sendRttText(parsed.text);
+        this.session.sendRttNewline();
+        console.log(
+          `RTT na żywo do ${this.session.peerId}: ${parsed.text} `
+          + `(ramek insert: ${frames.length} + newline)`,
+        );
         break;
       }
       case 'chatbot_ask': {

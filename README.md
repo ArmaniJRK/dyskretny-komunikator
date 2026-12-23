@@ -501,6 +501,40 @@ nie pisze pierwszy.
   chatbota z tą samą regułą oznaczenia i zgody; szczegóły
   w ich README.
 
+## RTT — tekst na żywo (Real-Time Text)
+
+Jak opcja połączeń RTT w telefonie: w zaakceptowanym połączeniu
+ze znajomym znaki pojawiają się u odbiorcy **w trakcie pisania**,
+nie dopiero po wysłaniu całej wiadomości. Wzorcem jest RFC 4103,
+ale to własna implementacja w protokole komunikatora (ramki
+kontrolne szyfrowanego kanału sesji, moduł `rtt.py`), nie
+zgodność z operatorem komórkowym ani z systemowym RTT telefonu.
+
+- Domyślnie **wyłączony u obu stron**. Włączenie tylko w
+  zaakceptowanym połączeniu: `rtt wlacz` u Ciebie i u rozmówcy;
+  jawne włączenie jest zgodą nadawcy na ten strumień (bramka
+  zgody nadawcy), automatyczny RTT w tle nie istnieje.
+- Pisanie: w GUI pole „RTT — tekst na żywo” wysyła znaki podczas
+  pisania (Enter zamyka linię), w terminalu `rtt <tekst>` pisze
+  na żywo i zamyka linię. Stan: `rtt status`.
+- Odbiorca i nadawca wyłączają w każdej chwili komendą
+  `rtt wylacz` (też przycisk w GUI); wyłączenie zatrzymuje
+  strumień natychmiast i czyści bieżący tekst. Nic nie idzie
+  przed akceptacją połączenia ani do obcego — tylko
+  friend+enabled z książki.
+- Ramki mają numer sekwencji; odbiorca odtwarza kolejność
+  i odrzuca duplikaty. Limity: chunk 32 znaki, linia 1000
+  znaków, tempo 100 znaków/s. Historia RTT żyje tylko w sesji
+  (maks. 100 linii) i znika przy rozłączeniu oraz `zgoda wylacz`.
+  Telemetria widzi co najwyżej zdarzenie `rtt.frame`
+  i przedział długości, bez treści. Awaria RTT nie zrywa
+  rozmowy głosowej. Chatbot RTT nie dotyczy: bot odpowiada
+  całościowo i zawsze jest oznaczony jako bot.
+- Rdzenie Rust/Node/Kotlin mają ten sam interfejs RTT
+  (`rtt.rs` / `rtt.js` / `Rtt.kt`) z tymi regułami; Android ma
+  pole RTT w aplikacji i notatkę o systemowym RTT (nieprzetestowane
+  na urządzeniu).
+
 ## Reguła swobodnego zarządzania połączeniem
 
 Każdy użytkownik może sam **inicjować** połączenie i sam je **zakończyć**
@@ -765,22 +799,88 @@ i głośnik tak jak `Communicator.run()`; bez niego działa
 sygnalizacja i komendy, a status na stronie mówi wprost, że
 dźwięku nie ma. Ctrl+C w Termuxie kończy GUI.
 
+## WebRTC — rozmowy poza LAN (NAT, STUN/TURN użytkownika)
+
+Transport `--transport webrtc` (`webrtc_transport.py`) do rozmów
+poza siecią lokalną: ICE przechodzi przez NAT, a przy
+symetrycznym NAT pomaga TURN. Zasady bez zmian: tylko znajomy
+friend+enabled, sygnalizacja SDP/ICE istniejącym szyfrowanym
+kanałem sesji tylko do tego znajomego i dopiero po akceptacji
+połączenia, bramka zgody nadawcy i kanał odbiorcy obowiązują,
+`zgoda wylacz` zamyka transport.
+
+- **Żaden obcy serwer domyślnie.** STUN/TURN tylko takie, jakie
+  użytkownik sam poda: `--stun-url stun:...`, `--turn-url turn:...`
+  albo zmienne `COMMUNICATOR_STUN_URL`, `COMMUNICATOR_TURN_URL`,
+  `COMMUNICATOR_TURN_USERNAME`, hasło tylko
+  `COMMUNICATOR_TURN_CREDENTIAL`. Bez konfiguracji lista ICE jest
+  pusta (tylko kandydaci host, czyli LAN). Sygnalizacja nie idzie
+  przez żaden serwer domyślnie; własny serwer sygnalizacyjny
+  użytkownika można zapisać w `COMMUNICATOR_SIGNALING_URL`.
+- Prawdziwy stos to opcjonalna zależność **aiortc**
+  (`pip install -r requirements-webrtc.txt`): kanał danych do
+  tekstu/RTT i ścieżka audio PCM16 16 kHz. Bez aiortc transport
+  zgłasza niedostępność z jasnym powodem, a komunikator działa
+  jak dotychczas (UDP/Tor/Redis). Audio WebRTC idzie tylko przy
+  połączonym peerze, bez cichego fallbacku na UDP.
+- Rdzenie Rust/Node/Kotlin mają interfejs WebRTC z tymi regułami
+  i fałszywym backendem do testów; prawdziwy stos tam wymaga
+  zewnętrznej biblioteki (Node: przeglądarkowy
+  `RTCPeerConnection` albo pakiet użytkownika, Kotlin:
+  `org.webrtc`, Rust: crate) i jest uczciwie oznaczony jako
+  niedostępny w rdzeniu. Szczegóły w README rdzeni.
+- Nieprzetestowane: prawdziwe przejście przez NAT i TURN bez
+  serwera użytkownika oraz rozmowa WebRTC dwóch urządzeń.
+
+## Android (aplikacja na rdzeniu Kotlin)
+
+Aplikacja `android/` na wspólnym rdzeniu Kotlin: książka
+adresowa z zapisem lokalnym, dzwonek z akceptacją/odrzuceniem
+(audio dopiero po akceptacji, domyślnie disabled), fizyczny
+przycisk PTT (klawisz głośności i przycisk Bluetooth), audio
+Bluetooth, Opus przez MediaCodec z fallbackiem PCM, pole RTT
+na żywo, przełączniki zgody nadawcy i chatbota (bot oznaczony)
+w UI. Budowa i szczegóły: `android/README.md`. APK debug zostało zbudowane ręcznie bez Gradle (962 KB,
+  podpis debug, szczegóły w `android/README.md`), ale nie było
+  instalowane ani testowane na urządzeniu; systemowe
+RTT Androida (Telecom) jest tylko notatką/interfejsem na
+przyszłość.
+
 ## Ograniczenia prototypu
 
-- Brak kodeka Opus — dźwięk PCM zużywa ok. 256 kbit/s w każdą stronę.
-- Brak przechodzenia przez NAT (brak serwera STUN/TURN jak w WebRTC).
-- Tożsamość nadawcy potwierdza znajomość hasła wspólnego dla pary
-  użytkowników; brak forward secrecy. Przy jednym haśle ogólnym dla
-  wszystkich znajomych każdy z nich mógłby podszyć się pod innego —
-  dlatego zalecane jest osobne `passphrase_env` dla każdej pary.
-- Metadane (adresy IP, czasy i rozmiary pakietów) są widoczne dla sieci.
+- Kodek Opus jest zrobiony i domyślny (`--codec opus`, ok.
+  24 kbit/s zamiast 256 kbit/s PCM), ale wymaga `opuslib` +
+  libopus; bez biblioteki działa fallback PCM, a test kompresji
+  Opusa jest wtedy pomijany (skip), nie zaliczony.
+- Poza siecią lokalną działają: transport Tor (`--transport tor`,
+  adres `.onion` znajomego; wymaga działającego Tora i usługi
+  onion po stronie odbiorcy), WebRTC (`--transport webrtc`,
+  opcjonalny aiortc, STUN/TURN tylko użytkownika; prawdziwe
+  przejście przez NAT/TURN nieprzetestowane bez serwera
+  użytkownika), a Redis daje prezencję i skrzynkę zaproszeń —
+  Redis nie jest przekaźnikiem audio. Bezpośrednie UDP samo
+  nie przechodzi przez NAT.
+- Tożsamość nadawcy potwierdza sekret pary z parowania QR/X25519
+  albo osobne `passphrase_env` dla pary; brak forward secrecy.
+  Przy jednym haśle ogólnym dla wszystkich znajomych każdy z nich
+  mógłby podszyć się pod innego — dlatego zalecany jest sekret
+  pary z parowania QR albo osobne `passphrase_env`.
+- Metadane (adresy IP, czasy i rozmiary pakietów) są widoczne dla
+  sieci; transport Tor ukrywa adresy IP obu stron.
+- Android `android/` na rdzeniu Kotlin ma w kodzie książkę,
+  dzwonek z akceptacją, fizyczny PTT, audio Bluetooth, Opus
+  i RTT, APK debug zbudowane ręcznie, ale nietestowane na urządzeniu;
+  systemowe
+  RTT Androida to tylko notatka na przyszłość.
 
 ## Następne kroki
 
-1. Kodek Opus (ok. 24 kbit/s zamiast 256 kbit/s).
-2. Parowanie przez kod QR i wymiana kluczy X25519 zamiast wspólnego hasła.
-3. WebRTC albo serwer przekaźnikowy do rozmów poza siecią lokalną.
-4. Wersja na Androida z fizycznym przyciskiem PTT i obsługą Bluetooth.
+Lista planów jest pusta w kodzie: Opus, parowanie QR/X25519,
+RTT, WebRTC i Android są wdrożone. Zostają tylko weryfikacje
+na prawdziwym sprzęcie i serwerach użytkownika, których nie da
+się zrobić w tym środowisku: rozmowa WebRTC przez prawdziwy
+NAT/TURN użytkownika, zbudowane APK przetestowane na telefonie
+i systemowe RTT Androida.
 
 ## Domyślny głos użytkownika (Fish Audio)
 
@@ -1035,10 +1135,13 @@ XCAP, telemetria z białą listą, komendy CLI) działa na JVM
 i jest współdzielony z aplikacją `android/` przez `sourceSets`
 w `android/app/build.gradle` (wyłączone tylko CLI demo `Main.kt`
 i `XcapHttp.kt`, bo `java.net.http` nie istnieje na Androidzie).
-Szkielet `android/` (PTT, UDP, AES-256-GCM) korzysta już
-z książki i sesji rdzenia; książka w aplikacji, dzwonek
-z akceptacją, Opus i Bluetooth są do dokończenia, a budowa APK
-wymaga Android Studio/SDK.
+Aplikacja `android/` korzysta z książki i sesji rdzenia:
+książka z zapisem lokalnym, dzwonek z akceptacją, fizyczny
+przycisk PTT, obsługa audio Bluetooth, Opus, RTT, zgoda
+nadawcy i chatbot w UI są w kodzie; budowa APK wymaga
+Android Studio/SDK, a APK debug zbudowane ręcznie jest nietestowane na
+urządzeniu (szczegóły: `android/README.md`). Rdzenie Rust/Node/Kotlin
+mają też RTT i interfejs WebRTC z regułami Pythona.
 
 ```sh
 cd kotlin && ./run-tests.sh   # testy rdzenia (bez JUnit)
@@ -1080,7 +1183,8 @@ ID (adres sieciowy podstawowy jak pager, telefon alternatywny,
 katalog 41 typów z tą samą walidacją), sesja z audio po
 akceptacji, przepływ myśli z kolejką i kanałem V2K/słuchawki
 wyłączalnym przez odbiorcę, wiadomości tekstowe do znajomych,
-komendy CLI, klient XCAP i telemetria z białą listą są we
+komendy CLI, klient XCAP, telemetria z białą listą, bramka
+zgody nadawcy i oznaczony kontakt-bot chatbota są we
 wszystkich czterech językach. Poza rdzeniem i nieprzeportowane
 do Node/Rust/Kotlina: kryptografia sieciowa (AES-GCM, X25519), transport
 UDP/Tor/Redis, GUI, ASR, prawdziwe backendy Fish/Piper,
@@ -1208,8 +1312,10 @@ powiedziane na głos, gdy przyszłe rozpoznawanie mowy przekaże je przez
 - **Parowanie QR/X25519**: `--pairing-code` pokazuje własny kod QR,
   `--pair KOD` dodaje znajomego i wylicza wspólny sekret pary zamiast
   ręcznego hasła. Klucz prywatny: `pairing_key.json` (poza gitem).
-- **Android**: szkielet aplikacji w `android/` (PTT, UDP, AES-256-GCM),
-  budowa w Android Studio.
+- **Android**: aplikacja w `android/` (książka, dzwonek
+  z akceptacją, fizyczny PTT, audio Bluetooth, Opus, RTT, zgoda
+  i chatbot w UI), budowa w Android Studio; APK nieprzetestowane
+  na urządzeniu.
 
 ## Reguła transport-tor
 

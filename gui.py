@@ -83,6 +83,13 @@ input{width:100%;box-sizing:border-box;font-size:17px;padding:14px;
 <button id="btn-ptt" class="big" onclick="act('ptt')">🎙️ Nadawanie (PTT)</button>
 <button id="btn-consent" class="big warn" onclick="act('consent_toggle')">🛑 Zgoda na transmisje w tle: wyłączona</button>
 <button id="btn-chatbot" class="big" onclick="act('chatbot_toggle')">🤖 Chatbot (bot, nie człowiek): wyłączony</button>
+<button id="btn-rtt" class="big" onclick="act('rtt_toggle')">⌨️ RTT (tekst na żywo): wyłączony</button>
+</section>
+<section><h2>RTT — tekst na żywo</h2>
+<div id="rtt-peer" class="meta">RTT działa tylko w zaakceptowanym połączeniu, gdy obie strony włączą je u siebie.</div>
+<div id="rtt-history"></div>
+<input id="rtt" placeholder="Pisz tu — znaki idą na żywo do rozmówcy…"
+ oninput="rttInput()" onkeydown="if(event.key==='Enter')rttEnter()">
 </section>
 <section><h2>Wiadomości</h2><div id="chat-peer" class="meta"></div>
 <div id="chat"></div>
@@ -139,6 +146,15 @@ async function sendMsg(){const i=document.getElementById('msg');
 async function chatWith(id){const s=await api('/api/action',
   {action:'chat',user_id:id}); if(s.message)log(s.message); refresh(s);
   document.getElementById('msg').focus();}
+let rttTimer=null;
+async function rttInput(){const i=document.getElementById('rtt');
+  clearTimeout(rttTimer);
+  rttTimer=setTimeout(async()=>{
+    const s=await api('/api/rtt',{text:i.value});
+    if(s.message)log(s.message); refresh(s);},120);}
+async function rttEnter(){const i=document.getElementById('rtt');
+  const s=await api('/api/rtt',{text:i.value,newline:true});
+  i.value=''; if(s.message)log(s.message); refresh(s);}
 async function sendCmd(){const i=document.getElementById('cmd');
   const s=await api('/api/command',{text:i.value}); i.value='';
   if(s.message)log(s.message); refresh(s);}
@@ -165,6 +181,17 @@ function refresh(s){
   document.getElementById('btn-chatbot').textContent=bot.enabled?
     '🤖 Chatbot (bot, nie człowiek): WŁĄCZONY (dotknij, aby wyłączyć)':
     '🤖 Chatbot (bot, nie człowiek): wyłączony (dotknij, aby włączyć)';
+  const rtt=s.rtt||{};
+  document.getElementById('btn-rtt').textContent=rtt.local_enabled?
+    '⌨️ RTT (tekst na żywo): WŁĄCZONY u Ciebie'+
+    (rtt.peer_enabled?' i u rozmówcy':' (rozmówca jeszcze nie włączył)')+
+    ' — dotknij, aby wyłączyć':
+    '⌨️ RTT (tekst na żywo): wyłączony (dotknij, aby włączyć w połączeniu)';
+  document.getElementById('rtt-peer').textContent=
+    (rtt.history&&rtt.history.length?
+      rtt.history.map(h=>'RTT rozmówca: '+h).join('  ')+'  ':'')+
+    (rtt.current?'RTT rozmówca pisze: '+rtt.current:
+      'RTT działa tylko w zaakceptowanym połączeniu, gdy obie strony włączą je u siebie.');
   document.getElementById('chat-peer').textContent=s.peer?
     'Rozmowa z: '+s.peer.display_name+' ('+s.peer.id+')':
     'Wybierz znajomego przyciskiem 💬 Napisz w książce.';
@@ -243,6 +270,7 @@ class GuiBackend:
         if _bot is not None and _bot.enabled:
             self.chatbot.enabled = True
         self.sender_consent.on_disable(self.chatbot.clear_history)
+        self._rtt_last_input = ""
         self._session_factory = session_factory or self._make_session
 
     def _make_session(self, user_id: str) -> Communicator:
@@ -383,6 +411,21 @@ class GuiBackend:
                            if action == "chatbot_toggle"
                            else action == "chatbot_on")
                 return self.set_chatbot_enabled(enabled)
+            if action in ("rtt_toggle", "rtt_on", "rtt_off"):
+                if self.session is None:
+                    return ("RTT: brak sesji — najpierw połącz się "
+                            "ze znajomym i poczekaj na akceptację.")
+                enabled = (not self.session.rtt.local_enabled
+                           if action == "rtt_toggle"
+                           else action == "rtt_on")
+                self.session.set_rtt_enabled(enabled)
+                if not enabled:
+                    self._rtt_last_input = ""
+                status = self.session.rtt_status()
+                return ("RTT włączony u Ciebie. Pisz w polu RTT; "
+                        "znaki pójdą, gdy rozmówca też włączy RTT."
+                        if status["local_enabled"] else
+                        "RTT wyłączony. Strumień zatrzymany.")
             if action == "call":
                 if not user_id:
                     return "Wybierz znajomego z książki."
@@ -450,6 +493,38 @@ class GuiBackend:
                 return str(exc)
             return f"Wysłano do {session.peer_user.display_name}."
 
+    def rtt_input(self, text: str, newline: bool = False) -> str:
+        """Pisanie na żywo z pola RTT w GUI: różnica względem
+        poprzedniej zawartości pola idzie ramkami RTT (insert /
+        backspace), Enter zamyka linię. Bramki sesji sprawdzają
+        znajomego, akceptację, włączenie u obu stron i zgodę."""
+        with self._lock:
+            if self.session is None:
+                return "RTT: brak sesji ze znajomym."
+            session = self.session
+            current = text or ""
+            previous = self._rtt_last_input
+            common = 0
+            for a, b in zip(previous, current):
+                if a != b:
+                    break
+                common += 1
+            if len(previous) > common:
+                if not session.send_rtt_backspace(
+                        len(previous) - common):
+                    return ("RTT nieaktywny: włącz RTT u siebie "
+                            "i poczekaj, aż rozmówca włączy u siebie.")
+            if len(current) > common:
+                if not session.send_rtt_text(current[common:]):
+                    return ("RTT nieaktywny: włącz RTT u siebie "
+                            "i poczekaj, aż rozmówca włączy u siebie.")
+            self._rtt_last_input = current
+            if newline:
+                session.send_rtt_newline()
+                self._rtt_last_input = ""
+                return "RTT: linia wysłana na żywo."
+            return "RTT: znaki wysłane na żywo."
+
     def command(self, text: str) -> str:
         """Ta sama droga co wpisywane komendy w Communicator._control_loop,
         ale wynik wraca jako tekst do GUI zamiast print()."""
@@ -497,6 +572,30 @@ class GuiBackend:
                            else f", niedostępny: {status['reason']}")
                         + ". Komendy: chatbot wlacz | chatbot "
                           "wylacz | wiadomosc do chatbota <tekst>.")
+            if command in ("rtt", "rtt_text"):
+                if self.session is None:
+                    return ("RTT: brak sesji — najpierw połącz się "
+                            "ze znajomym.")
+                if command == "rtt_text":
+                    if self.session.send_rtt_text(parsed.text or ""):
+                        self.session.send_rtt_newline()
+                        return f"Ty (RTT na żywo): {parsed.text}"
+                    return ("RTT nieaktywny: rtt wlacz u Ciebie "
+                            "i u rozmówcy, w zaakceptowanym "
+                            "połączeniu.")
+                if parsed.argument == "on":
+                    return self.action("rtt_on")
+                if parsed.argument == "off":
+                    return self.action("rtt_off")
+                status = self.session.rtt_status()
+                return ("RTT: u Ciebie "
+                        + ("włączony" if status["local_enabled"]
+                           else "wyłączony")
+                        + ", u rozmówcy "
+                        + ("włączony" if status["peer_enabled"]
+                           else "wyłączony")
+                        + ". Komendy: rtt wlacz | rtt wylacz | "
+                          "rtt <tekst>.")
             hint = self.book_mode.blocked_hint(command)
             if hint:
                 return hint
@@ -662,6 +761,12 @@ class GuiBackend:
                 "book_mode": self.book_mode.in_book,
                 "sender_consent": self.sender_consent.status(),
                 "chatbot": self.chatbot.status(),
+                "rtt": (session.rtt_status() if session else
+                        {"local_enabled": False,
+                         "peer_enabled": False, "active": False,
+                         "current": "", "own_current": "",
+                         "history": [], "own_history": [],
+                         "connected": False}),
                 "peer": ({"id": session.peer_user.id,
                           "display_name":
                               session.peer_user.display_name}
@@ -728,6 +833,10 @@ def make_handler(backend: GuiBackend):
             elif self.path == "/api/message":
                 message = backend.send_message(payload.get("text", ""),
                                                payload.get("user_id"))
+            elif self.path == "/api/rtt":
+                message = backend.rtt_input(
+                    payload.get("text", ""),
+                    newline=bool(payload.get("newline")))
             elif self.path == "/api/command":
                 message = backend.command(payload.get("text", ""))
             else:

@@ -29,6 +29,14 @@ import java.text.Normalizer
 //   chatbot status                   stan chatbota (bot, nie człowiek)
 //   chatbot wlacz / chatbot wylacz   włączenie/wyłączenie przez
 //     właściciela (domyślnie wyłączony; wyłączenie czyści historię)
+//   rtt                              stan RTT (= rtt status)
+//   rtt wlacz / rtt wylacz           RTT na żywo w zaakceptowanym
+//     połączeniu ze znajomym (domyślnie wyłączony u obu stron;
+//     jawne włączenie = zgoda nadawcy na ten strumień)
+//   rtt status                       stan RTT i linie na żywo
+//   rtt <tekst>                      tekst na żywo znak po znaku
+//     (+ newline na końcu); pojedyncze słowo sterujące
+//     (wlacz/wylacz/status) to komenda, dłuższy tekst to RTT
 //   chatbot <tekst>                  pytanie do chatbota (tylko
 //     z inicjatywy użytkownika; bot nigdy nie pisze pierwszy)
 //   wiadomosc do chatbota <tekst>    to samo co chatbot <tekst>;
@@ -127,6 +135,27 @@ fun parseCommand(text: String?): ParsedCommand {
             )
         }
         return ParsedCommand(command = "unknown", text = original)
+    }
+    if (verb == "rtt") {
+        // rtt | rtt status | rtt wlacz|wylacz | rtt <tekst>
+        // Pojedyncze słowo sterujące to komenda, dłuższy tekst
+        // (także zaczynający się od wlacz) to tekst na żywo.
+        val action = normalized.getOrNull(1)
+        if (action == null || (action == "status" && tokens.size == 2)) {
+            return ParsedCommand(command = "rtt_status")
+        }
+        if (tokens.size == 2 &&
+            action in setOf("wlacz", "on", "enable", "wylacz", "off", "disable")
+        ) {
+            return ParsedCommand(
+                command = if (action in setOf("wlacz", "on", "enable")) {
+                    "rtt_enable"
+                } else {
+                    "rtt_disable"
+                },
+            )
+        }
+        return ParsedCommand(command = "rtt_text", text = rest)
     }
     if (verb == "chatbot") {
         // chatbot | chatbot status | chatbot wlacz|wylacz
@@ -300,6 +329,9 @@ fun helpText(): String = listOf(
     "  zgoda wlacz [kanal]           włącz tło (kolejka/ponowna/",
     "                                telemetria/xcap/sygnalizacja)",
     "  zgoda wylacz [kanal]          wyłącz tło, czyści kolejkę myśli",
+    "  rtt wlacz|wylacz|status       RTT: tekst na żywo w połączeniu",
+    "                                (domyślnie wyłączony u obu stron)",
+    "  rtt <tekst>                   tekst na żywo znak po znaku",
     "  chatbot status                stan chatbota (bot, nie człowiek)",
     "  chatbot wlacz|wylacz          włącz/wyłącz chatbota (domyślnie",
     "                                wyłączony; wyłączenie czyści historię)",

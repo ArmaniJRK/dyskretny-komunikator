@@ -21,7 +21,8 @@ commands: `ksiazka`, `zadzwon do bakita`, `odbierz`, `odrzuc`,
 `dodaj adres <id> <ID>`, `dodaj telefon <id> <number>`,
 `id telefon <number>`, `zgoda wlacz|wylacz|status`,
 `chatbot wlacz|wylacz|status`, `chatbot <tekst>`,
-`wiadomosc do chatbota <tekst>`, `koniec`.
+`wiadomosc do chatbota <tekst>`, `rtt wlacz|wylacz|status`,
+`rtt <tekst>`, `koniec`.
 
 ## User ID rule
 
@@ -153,6 +154,65 @@ never the key itself — it never reaches status, logs or
 `Debug`. Without a backend/key the chatbot is unavailable
 with a reason in `chatbot status`.
 
+## RTT (real-time text)
+
+RTT (Real-Time Text, `src/rtt.rs`, the counterpart of
+`rtt.py`): text typed character by character appears at the
+receiver while typing, like the phone RTT call option. Only
+in an accepted call with a friend (friend+enabled), off by
+default on both sides; explicitly enabling it with
+`rtt wlacz` is the sender's consent for that stream
+(`TransmissionKind::ExplicitRtt`) until disabling,
+disconnecting or `zgoda wylacz`; there is no automatic
+background RTT. Sending only when both ends enabled RTT; the
+receiver and the sender can disable it at any time
+(`rtt wylacz` sends `rtt_state off`, the other side stops
+sending), and disabling clears the current text, history and
+buffers locally. Frames (`ControlMessage::Rtt`/`RttState`)
+carry a sequence number from 0 and insert/backspace/newline/
+clear operations; the receiver rejects duplicates and
+restores order with a buffer (a large gap skips to the oldest
+buffered frame). Limits: chunks of at most 32 characters, the
+current line at most 1000 characters, history at most 100
+lines in the session only (gone on disconnect, rejection,
+timeout and `zgoda wylacz`, with no silent resume), a send
+rate of at most 100 characters/s by the session clock.
+Commands: `rtt wlacz|wylacz|status` (bare `rtt` = status)
+and `rtt <tekst>` (live text + newline). The `rtt.frame`
+telemetry event carries only direction and a length bucket,
+never content. Honestly: this is an own implementation
+modelled on RFC 4103, not carrier/mobile-operator compliance
+and not the phone's system RTT; the chatbot is not covered by
+RTT (the bot replies as a whole and is always labelled a bot).
+
+## WebRTC (interface, no real stack)
+
+WebRTC is in the Rust core as an interface and rules
+(`src/webrtc.rs`), honestly WITHOUT a real stack: a real
+WebRTC stack (ICE/DTLS/SRTP, codecs) in Rust without
+crates.io dependencies does not exist, and this port uses the
+standard library only. There are SDP/ICE signaling types
+(`ControlMessage::WebRtcSignal`: offer/answer/ICE candidate),
+STUN/TURN configuration from the user only (the ICE list is
+empty by default, no third-party server is hard-coded and
+nothing connects to the network on its own; TURN credentials
+never reach `Debug`/logs), the sender consent gate
+(explicitly starting it is consent for the stream,
+`TransmissionKind::ExplicitWebRtc`, until closing,
+disconnecting or `zgoda wylacz`, with no silent resume), the
+receiver channel for audio (headphones/V2K, mutable at any
+time) and a fake backend for tests (`FakeWebRtcBackend`,
+clearly labelled fake SDP, zero network). Signaling only to
+a friend (friend+enabled) and only in an accepted call; a
+stranger, anyone before acceptance and anyone without an
+explicit start gets no offer/answer/ICE. A real backend can
+be injected through the `WebRtcBackend` trait
+(`Session::start_webrtc_with_backend`) once an implementation
+exists. Status per language: Python has `webrtc_transport.py`
+with a real, optional aiortc backend (without the package the
+transport reports unavailable), Rust has the interface, rules
+and a fake backend; Node/Kotlin do not have WebRTC.
+
 ## Ported
 
 - Address book (`src/address_book.rs`): friend/enabled, disabled
@@ -199,20 +259,45 @@ with a reason in `chatbot status`.
   only; backend trait + fake for tests, the real
   DeepSeek/OpenAI/Ollama API in Python (see "Chatbot"
   above).
+- RTT (`src/rtt.rs`, frames in `src/transport.rs`, session in
+  `src/session.rs`): live text character by character only in
+  an accepted call with a friend, off by default on both
+  sides, `rtt wlacz/wylacz/status`, `rtt <tekst>`,
+  seq/duplicates/reorder buffer, 32/1000/100/100-chars-per-s
+  limits, session-only history, `rtt.frame` telemetry without
+  content (see "RTT" above).
+- WebRTC (`src/webrtc.rs`): interface and rules without a
+  real stack — an empty default ICE list (STUN/TURN from the
+  user only), SDP/ICE signaling only to a friend after
+  acceptance and an explicit start, the receiver channel,
+  closing on `zgoda wylacz`, a fake backend for tests (see
+  "WebRTC" above).
 - CLI commands (`src/commands.rs`, `src/main.rs`): equivalents
   of `zadzwon` (target: id, network address or phone number),
   `rozlacz`, `mysl`, `wiadomosc`, `ksiazka`, `kanal`,
   `dodaj adres`, `dodaj telefon`, `id telefon`,
   `zgoda wlacz/wylacz/status`, `chatbot wlacz/wylacz/status`,
-  `chatbot <tekst>`, `wiadomosc do chatbota <tekst>`.
+  `chatbot <tekst>`, `wiadomosc do chatbota <tekst>`,
+  `rtt wlacz/wylacz/status`, `rtt <tekst>`.
 - XCAP client (`src/xcap.rs`): resource-lists and pres-rules
   mapped to friend+enabled, in-memory transport, ETag/If-Match,
   off by default without configuration. Telemetry
   (`src/telemetry.rs`): the same attribute allowlist as Python,
   off by default, no network.
 - Tests (`tests/core.rs` 29 + `tests/parity.rs` 23
-  + `tests/sender_consent.rs` 9 + `tests/chatbot.rs` 10,
-  71 total, `cargo test --offline`): the chatbot off by
+  + `tests/sender_consent.rs` 9 + `tests/chatbot.rs` 10
+  + `tests/rtt.rs` 8 + `tests/webrtc.rs` 6,
+  85 total, `cargo test --offline`): RTT (live characters
+  before the message ends, blocked before acceptance and
+  until both sides enable, a stranger sender rejected,
+  disabling by the receiver and the sender, duplicates/order
+  and the gap skip, history cleared on disconnect and
+  `zgoda wylacz`, rate/length limits, telemetry without
+  content), WebRTC (no default ICE servers, blocked before
+  acceptance/for a stranger/without an explicit start,
+  offer/answer/ICE through the fake transport, closing on
+  `zgoda wylacz`, audio through the receiver channel), the
+  chatbot off by
   default and not a friend, never writes first, replies
   labelled in the system voice, unavailable with a reason
   without a backend/key, a missing consent token blocks,
@@ -254,11 +339,13 @@ work.
 | `voice_delivery.py` | `voice_delivery.rs` |
 | `xcap.py: XcapClient` | `xcap.rs: XcapClient` (in-memory transport; HTTP without crates not ported) |
 | `telemetry.py: Telemetry`, allowlist | `telemetry.rs: Telemetry`, allowlist |
-| no Python counterpart (new Rust module) | `sender_consent.rs: SenderConsentGate` (sender consent gate) |
+| `sender_consent.py: SenderConsentGate` | `sender_consent.rs: SenderConsentGate` (sender consent gate) |
 | `chatbot.py` (real DeepSeek/OpenAI/Ollama API) | `chatbot.rs: Chatbot/ChatbotBackend` (interface + fake; HTTP/TLS without crates not ported) |
+| `rtt.py: RttChannel/RttFrame` | `rtt.rs: RttChannel/RttFrame` (live text; own implementation modelled on RFC 4103) |
+| `webrtc_transport.py` (real optional aiortc backend) | `webrtc.rs` (interface + fake backend; a real stack without crates is unavailable) |
 | `communicator.py: parse_thought_command` | `commands.rs` |
 | in-memory test transport | `transport.rs` |
-| `tests/test_*.py` | `tests/core.rs`, `tests/parity.rs`, `tests/sender_consent.rs`, `tests/chatbot.rs` |
+| `tests/test_*.py` | `tests/core.rs`, `tests/parity.rs`, `tests/sender_consent.rs`, `tests/chatbot.rs`, `tests/rtt.rs`, `tests/webrtc.rs` |
 
 ## Rust2py table (the reverse of Py2rust)
 
@@ -273,12 +360,14 @@ work.
 | `voice_delivery.rs` | `voice_delivery.py` |
 | `xcap.rs: XcapClient` | `xcap.py: XcapClient` |
 | `telemetry.rs: Telemetry` | `telemetry.py: Telemetry` |
-| `sender_consent.rs: SenderConsentGate` | no Python counterpart (to be ported) |
+| `sender_consent.rs: SenderConsentGate` | `sender_consent.py: SenderConsentGate` |
 | `chatbot.rs: Chatbot/ChatbotBackend` (interface + fake) | `chatbot.py` (real DeepSeek/OpenAI/Ollama API) |
+| `rtt.rs: RttChannel/RttFrame` | `rtt.py: RttChannel/RttFrame` |
+| `webrtc.rs` (interface + fake backend) | `webrtc_transport.py` (real optional aiortc backend) |
 | `commands.rs` | `communicator.py: parse_thought_command` |
 | `transport.rs` | in-memory test transport |
 | `main.rs` / `lib.rs` | CLI / Python modules in the repo root |
-| `tests/core.rs`, `tests/parity.rs`, `tests/sender_consent.rs`, `tests/chatbot.rs` | `tests/test_*.py` |
+| `tests/core.rs`, `tests/parity.rs`, `tests/sender_consent.rs`, `tests/chatbot.rs`, `tests/rtt.rs`, `tests/webrtc.rs` | `tests/test_*.py` |
 
 Python is the reference implementation and has more than the
 Rust core: network cryptography, UDP/Tor/Redis transport, GUI,
@@ -304,10 +393,11 @@ transport on JVM, Rust does not port it without crates):
 | `voice_delivery.rs` | `VoiceDelivery.kt` |
 | `xcap.rs: XcapClient` | `Xcap.kt: XcapClient` (+ `XcapHttp.kt` on JVM) |
 | `telemetry.rs` | `Telemetry.kt` |
-| `sender_consent.rs` | no Kotlin counterpart (to be ported) |
-| `chatbot.rs` | no Kotlin counterpart (to be ported) |
+| `sender_consent.rs` | `SenderConsent.kt: SenderConsent` |
+| `chatbot.rs` (interface + fake) | `Chatbot.kt` + `ChatbotHttp.kt` (HTTP on the JVM) |
+| `rtt.rs` / `webrtc.rs` (interface + fake) | — (no RTT/WebRTC in Kotlin yet) |
 | `transport.rs` / `commands.rs` / `main.rs` | `Transport.kt` / `Commands.kt` / `Main.kt` |
-| `tests/core.rs`, `tests/parity.rs`, `tests/sender_consent.rs`, `tests/chatbot.rs` | `test/CoreTest.kt` |
+| `tests/core.rs`, `tests/parity.rs`, `tests/sender_consent.rs`, `tests/chatbot.rs`, `tests/rtt.rs`, `tests/webrtc.rs` | `test/CoreTest.kt` |
 
 ## Not ported (yet)
 
@@ -333,7 +423,9 @@ transport on JVM, Rust does not port it without crates):
   telemetry OTLP exporter
   (the allowlist core is in `src/telemetry.rs`), the Offline
   Protocol, Przypał (the separate `przypal/` directory in
-  Python).
+  Python), a real WebRTC stack (ICE/DTLS/SRTP; Rust has the
+  interface, rules and a fake backend in `src/webrtc.rs`, the
+  real optional aiortc backend is in Python).
 - Loading the address book from JSON and the flag CLI like in
   Python; the demo CLI uses an example book in code.
 

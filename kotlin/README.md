@@ -32,7 +32,8 @@ książkę (Armani/Bakita/Ewa/Jan) i komendy jak Node/Rust:
 `kanal sluchawki|v2k`, `kanal wycisz|wlacz`, `zgoda`,
 `zgoda wlacz|wylacz [kanal]`, `chatbot status`,
 `chatbot wlacz|wylacz`, `chatbot <tekst>`,
-`wiadomosc do chatbota <tekst>`, `koniec`.
+`wiadomosc do chatbota <tekst>`, `rtt wlacz|wylacz|status`,
+`rtt <tekst>`, `koniec`.
 Kilka komend w argumentach rozdziel średnikiem.
 
 ## Reguły i reguła ID (2026-12-23)
@@ -141,6 +142,101 @@ nadajnika V2K — źródła myśli i kanał V2K to interfejsy pod
 przyszłe backendy, dziś działa tekst i odtwarzanie audio
 (w demo syntezator to atrapa `FakeSynthesizer`, nie klon głosu).
 
+## RTT — tekst na żywo (`Rtt.kt`)
+
+Real-Time Text jak opcja połączeń RTT w telefonie: podczas
+zaakceptowanego połączenia ze znajomym znaki pojawiają się
+u odbiorcy w trakcie pisania, nie dopiero po wysłaniu całej
+wiadomości. Wzorcem jest RFC 4103 (RTP payload for text
+conversation), ale to własna implementacja w protokole
+komunikatora (ramki kontrolne sesji), NIE zgodność
+z operatorem komórkowym ani z systemowym RTT telefonu.
+
+- Tylko aktywna sesja ze znajomym po akceptacji
+  (`Session.audioAllowed`); domyślnie wyłączony u obu stron.
+  Jawne włączenie przez użytkownika (`rtt wlacz`,
+  `Session.setRttEnabled(true)`) jest zgodą nadawcy na ten
+  strumień (bramka `SenderConsent.kt`); automatyczny RTT
+  w tle nie istnieje. Włączenie przed akceptacją to wyjątek
+  i nic nie wychodzi.
+- Wysyłka tylko gdy obie strony włączyły RTT
+  (`localEnabled` i `peerEnabled`), połączenie jest
+  zaakceptowane, a peer to friend+enabled. Odbiorca wyłącza
+  u siebie (`rtt wylacz` wysyła `rtt_state` z `enabled=false`,
+  nadawca przestaje), nadawca też może wyłączyć w każdej
+  chwili; wyłączenie zatrzymuje strumień natychmiast i czyści
+  bieżący tekst, historię i bufory lokalnie.
+- API sesji: `setRttEnabled(enabled)`, `onRttState(enabled)`,
+  `sendRttText(text)` (chunki maks. 32 znaki, ramki
+  `{type: "rtt", callId, seq, op: "insert", text}`),
+  `sendRttBackspace(count)`, `sendRttNewline()`,
+  `sendRttClear()`, `receiveRttFrame(senderSelector, frame)`
+  (snapshot bieżącej linii i historii albo null: obcy,
+  brak akceptacji, wyłączony lokalnie/u rozmówcy, zły callId,
+  duplikat, ramka czeka w buforze), `rttStatus()`.
+- Ramki: `seq` od 0, operacje insert/backspace/newline/clear.
+  Odbiór: duplikaty odrzucane, kolejność buforem (ramka
+  z przyszłości czeka; luka >32 = przeskok do najstarszej).
+  Limity: bieżąca linia maks. 1000 znaków, historia maks.
+  100 linii, tempo maks. 100 znaków/s wg zegara sesji
+  (`setNow`); nadmiar to wyjątek i nic nie wychodzi dla tego
+  wywołania.
+- Historia tylko w sesji: rozłączenie (`endCall`/
+  `onRemoteEnd`), odrzucenie, timeout dzwonienia i `zgoda
+  wylacz` resetują RTT i czyszczą historię. Telemetria
+  `rtt.frame` widzi tylko `direction` i `length_bucket`,
+  nigdy treści. Chatbot RTT nie dotyczy: bot odpowiada
+  całościowo i zawsze jest oznaczony jako bot, nie człowiek.
+- CLI: `rtt wlacz|wylacz|status`, `rtt <tekst>` (na żywo
+  + newline), samo `rtt` = status. W demo CLI włączenie
+  rozmówcy jest symulowane i oznaczone `[demo]`, jak
+  symulowana akceptacja (`odbierz`).
+- `Rtt.kt` jest czystym Kotlinem bez `java.net.http`, więc
+  wchodzi do `android/` przez `sourceSets` tak jak inne pliki
+  rdzenia; `android/app/build.gradle` nie wymaga zmiany
+  (wykluczone są tylko `Main.kt`, `XcapHttp.kt`,
+  `ChatbotHttp.kt`).
+
+## WebRTC — interfejs transportu (`WebRtc.kt`)
+
+Uczciwie: prawdziwy stos WebRTC na JVM/Androidzie wymaga
+zewnętrznej biblioteki (np. `org.webrtc` na Androidzie),
+a rdzeń Kotlin ma zero zależności. Tu jest więc interfejs
+backendu i reguły komunikatora; backend wstrzykuje aplikacja
+(`Session(webRtcBackend = ...)`, w `android/` np. `org.webrtc`,
+odpowiednik opcjonalnego aiortc w Pythonie), a do testów jest
+`FakeWebRtcBackend`. Bez backendu WebRTC jest niedostępny
+z jasnym powodem i nic nie wychodzi. `WebRtc.kt` jest czystym
+Kotlinem bez `java.net.http`, więc wchodzi do `android/`
+przez `sourceSets` tak jak inne pliki rdzenia.
+
+- Konfiguracja STUN/TURN tylko od użytkownika
+  (`WebRtcConfig`/`IceServer`): domyślnie lista serwerów ICE
+  jest pusta (tylko kandydaci host/LAN), żaden obcy/publiczny
+  serwer STUN nie jest wpisany na sztywno ani używany po
+  cichu. Dane TURN (username/credential) nigdy nie trafiają
+  do statusu ani `toString`.
+- Sygnalizacja SDP/ICE (offer/answer/ice, mapy
+  `{type: "webrtc", callId, kind, sdp|candidate}`) tylko do
+  znajomego z książki (friend+enabled) i tylko po akceptacji
+  połączenia; przed akceptacją i dla obcego blokada i nic
+  nie wychodzi, sygnalizacja od obcego jest odrzucana.
+  API: `session.webRtc.enable()`, `createOfferAndSend()`,
+  `receiveSignal(senderSelector, message)` (offer zwraca
+  i wysyła answer), `sendAudioFrame(pcm)`, `close()`,
+  `statusText()`.
+- Bramka zgody nadawcy: domyślnie wyłączony, jawne włączenie
+  przez lokalnego właściciela jest zgodą na ten strumień
+  w tym połączeniu; kandydaty ICE backendu wychodzą tylko
+  w ramach tego włączenia, `zgoda wylacz` zamyka WebRTC,
+  rozłączenie też. Nie ma zdalnej komendy włączenia.
+- Zdalne audio dostarcza kanał odbiorcy
+  (`VoiceDeliveryRouter`: słuchawki/V2K, wyciszenie przez
+  odbiorcę blokuje bez cichego fallbacku). SDP i kandydaci
+  ICE mogą zawierać adresy IP: nie trafiają do telemetrii
+  ani statusu. Wywołania backendu są synchroniczne,
+  w aplikacji wołać poza wątkiem UI.
+
 ## Przeportowane
 
 Moduły w `src/main/kotlin/pl/armani/komunikator/core/`:
@@ -193,6 +289,17 @@ Moduły w `src/main/kotlin/pl/armani/komunikator/core/`:
   jako interfejs + atrapa, HTTP OpenAI-compatible/DeepSeek
   (`DEEPSEEK_API_KEY` z env, `deepseek-chat`) i Ollama tylko
   na JVM w osobnym pliku, bez klucza niedostępny z powodem.
+- `Rtt.kt` — RTT (tekst na żywo znak po znaku, wzorzec
+  RFC 4103, nie zgodność z operatorem): kanał sesji
+  local/peerEnabled, ramki seq insert/backspace/newline/clear,
+  bufor kolejności i duplikaty, limity 32/1000/100/100 na s,
+  historia tylko sesji; API w `Session.kt`, komendy `rtt ...`.
+- `WebRtc.kt` — interfejs WebRTC: konfiguracja ICE tylko od
+  użytkownika (domyślnie pusta), sygnalizacja offer/answer/ice
+  tylko do znajomego po akceptacji, bramka zgody nadawcy,
+  kanał odbiorcy dla zdalnego audio, zamknięcie przy
+  `zgoda wylacz`; backend wstrzykiwany + `FakeWebRtcBackend`,
+  prawdziwy stos (org.webrtc) poza rdzeniem.
 - `Commands.kt`, `Main.kt`, `Transport.kt` — parser komend CLI
   (polskie znaki i bez), CLI demo, transport w pamięci.
 - Testy `test/CoreTest.kt` — własny runner bez JUnit:
@@ -204,7 +311,14 @@ Moduły w `src/main/kotlin/pl/armani/komunikator/core/`:
   chatbot na atrapie backendu bez sieci (domyślnie wyłączony,
   nie pisze pierwszy, odpowiedź oznaczona, bez klucza
   niedostępny, zgoda blokuje, historia czyszczona, za długi
-  tekst, klucz poza statusem/błędami).
+  tekst, klucz poza statusem/błędami), RTT (znaki na żywo
+  przed końcem, blokada przed akceptacją, obcy odrzucony,
+  wyłączenie przez odbiorcę i nadawcę, duplikaty/kolejność,
+  czyszczenie po rozłączeniu i `zgoda wylacz`, limity tempa/
+  linii/historii, telemetria bez treści), WebRTC na fałszywym
+  backendzie (brak domyślnych serwerów ICE, blokada przed
+  akceptacją/dla obcego/bez zgody, offer/answer/ice, zdalne
+  audio kanałem odbiorcy, zamknięcie przy `zgoda wylacz`).
 
 ## Tabele tłumaczeń Kotlina
 
@@ -231,8 +345,10 @@ zbiorcza tabela w głównym [`../README.md`](../README.md).
 | `VoiceDelivery.kt` | `voice_delivery.py` (te same nazwy) |
 | `Xcap.kt: XcapClient` | `xcap.py: XcapClient` |
 | `Telemetry.kt: Telemetry`, biała lista | `telemetry.py: Telemetry`, biała lista |
-| `SenderConsent.kt: SenderConsent`, kanały tła, `zgoda wlacz|wylacz` | odpowiednik do przeportowania: ta sama zasada (jawna komenda = jedna transmisja, tło domyślnie wyłączone) |
-| `Chatbot.kt: Chatbot/ChatbotBackend`, `ChatbotHttp.kt` (DeepSeek/Ollama, JVM) | odpowiednik do przeportowania (`chatbot.py`): bot poza książką, domyślnie wyłączony, token zgody na treść |
+| `SenderConsent.kt: SenderConsent`, kanały tła, `zgoda wlacz|wylacz` | `sender_consent.py`: ta sama zasada (jawna komenda = jedna transmisja, tło domyślnie wyłączone) |
+| `Chatbot.kt: Chatbot/ChatbotBackend`, `ChatbotHttp.kt` (DeepSeek/Ollama, JVM) | `chatbot.py`: bot poza książką, domyślnie wyłączony, token zgody na treść |
+| `Rtt.kt: RttChannel/RttFrame`, API RTT w `Session.kt`, `rtt wlacz|wylacz|status`, `rtt <tekst>` | `rtt.py: RttChannel/RttFrame`, ta sama specyfikacja (obie strony, akceptacja, limity, historia sesji) |
+| `WebRtc.kt: WebRtcTransport/WebRtcBackend/WebRtcConfig`, `session.webRtc` | `webrtc_transport.py`: interfejs + opcjonalny aiortc, ICE tylko od użytkownika, sygnalizacja po akceptacji |
 | `Commands.kt: parseCommand/helpText` | `communicator.py: parse_thought_command/command_help_text` |
 | `Transport.kt: InMemoryTransport` | transport w pamięci do testów w Pythonie |
 | `test/CoreTest.kt` | `tests/test_*.py` |
@@ -260,8 +376,8 @@ eksportera OTLP.
 | `VoiceDelivery.kt` | `voice_delivery.rs` |
 | `Xcap.kt: XcapClient` | `xcap.rs: XcapClient` (transport pamięciowy; HTTP bez crates nieprzeportowany) |
 | `Telemetry.kt: Telemetry` | `telemetry.rs: Telemetry` |
-| `SenderConsent.kt: SenderConsent` | odpowiednik do przeportowania (`sender_consent.rs`) |
-| `Chatbot.kt`, `ChatbotHttp.kt` | odpowiednik do przeportowania (`chatbot.rs`; HTTP bez crates nieprzeportowany) |
+| `SenderConsent.kt: SenderConsent` | `sender_consent.rs` |
+| `Chatbot.kt`, `ChatbotHttp.kt` | `chatbot.rs` (interfejs + fake; HTTP bez crates nieprzeportowany) |
 | `Transport.kt` | `transport.rs` |
 | `Commands.kt` | `commands.rs` |
 | `Main.kt` | `main.rs` |
@@ -287,8 +403,8 @@ nieprzeportowanego bez crates; oba rdzenie zero zależności.
 | `VoiceDelivery.kt` | `voice-delivery.js` |
 | `Xcap.kt: XcapClient` | `xcap.js: XcapClient` (Kotlin synchroniczny, Node async) |
 | `Telemetry.kt` | `telemetry.js` |
-| `SenderConsent.kt` | odpowiednik do przeportowania (`sender-consent.js`) |
-| `Chatbot.kt`, `ChatbotHttp.kt` | odpowiednik do przeportowania (`chatbot.js`) |
+| `SenderConsent.kt` | `sender-consent.js` |
+| `Chatbot.kt`, `ChatbotHttp.kt` | `chatbot.js` |
 | `Transport.kt` | `transport.js` |
 | `Commands.kt` | `commands.js` |
 | `Main.kt` | `main.js` |
@@ -323,18 +439,25 @@ opentelemetry.js w GUI (`js/`), rdzeń Kotlina tylko białą listę.
 - Tokeny logowania, import
   kontaktów z komunikatorów, CLI z flagami jak w Pythonie;
   demo CLI używa przykładowej książki w kodzie.
-- Aplikacja `android/`: szkielet PTT współdzieli rdzeń przez
-  sourceSets, ale książka w aplikacji, dzwonek
-  z akceptacją/odrzuceniem, Opus i Bluetooth są do dokończenia;
-  budowa APK wymaga Android Studio/SDK i nie była tu robiona.
+- Prawdziwy stos WebRTC (org.webrtc/aiortc) i systemowy RTT
+  operatora: rdzeń ma interfejs WebRTC z regułami i własny
+  RTT w protokole sesji, bez zgodności z operatorem.
+  Rust i Node nie mają jeszcze RTT ani WebRTC.
+- Aplikacja `android/`: szkielet z ekranowym przyciskiem PTT
+  współdzieli rdzeń przez sourceSets, ale książka w aplikacji,
+  dzwonek z akceptacją/odrzuceniem, fizyczny przycisk PTT,
+  obsługa audio Bluetooth (dziś tylko uprawnienie) i Opus
+  w aplikacji (dziś PCM) są do dokończenia; budowa APK wymaga
+  Android Studio/SDK i nie była tu robiona.
 
 ## Co przetestowano
 
 - Tutaj, w tym środowisku: kotlinc 2.0.21 + OpenJDK 17
   (przenośne, pobrane do /tmp, bo w systemie nie było Javy ani
   kotlinc), `./run-tests.sh` — testy rdzenia przechodzą
-  (329 asercji, w tym bramka zgody nadawcy i chatbot na atrapie
-  backendu bez sieci), `./build.sh` i CLI demo (`ksiazka`
+  (490 asercji, w tym bramka zgody nadawcy, chatbot na atrapie
+  backendu bez sieci, RTT i WebRTC na fałszywym backendzie),
+  `./build.sh` i CLI demo (`ksiazka`
   z linią chatbota poza książką, scenariusz `mysl czesc; odbierz;
   kanal v2k; kanal wycisz; rozlacz`, odmowa dla kontaktu
   `ewa`, `zgoda; mysl czesc; zgoda wylacz; odbierz; rozlacz`,
@@ -348,7 +471,10 @@ opentelemetry.js w GUI (`js/`), rdzeń Kotlina tylko białą listę.
   na żywym serwerze, prawdziwy DeepSeek/Ollama (chatbot testowany
   na atrapie i wstrzykniętym transporcie HTTP bez sieci),
   wykluczenie `ChatbotHttp.kt` w `android/` (plików `android/`
-  tu nie ruszano).
+  tu nie ruszano), prawdziwy backend WebRTC (org.webrtc)
+  i połączenie przez prawdziwy serwer STUN/TURN użytkownika,
+  RTT z operatorem/systemowym RTT telefonu (to własny
+  protokół sesji, wzorzec RFC 4103).
 
 To nie jest kompletny port 1:1 całego Pythona — to rdzeń
 z tymi samymi regułami bezpieczeństwa, gotowy do rozbudowy

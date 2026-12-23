@@ -21,14 +21,31 @@
 //! globalnego administratora i nikt z zewnątrz nie ma
 //! ROOT_PERMISSION w cudzym systemie. Bramkę zmienia tylko
 //! lokalny właściciel tej sesji.
+//!
+//! RTT (tekst na żywo, `rtt.rs`) i WebRTC (interfejs bez
+//! prawdziwego stosu, `webrtc.rs`) obowiązują te same
+//! reguły: tylko znajomy (friend+enabled), nic przed
+//! akceptacją połączenia, domyślnie wyłączone; jawne
+//! włączenie (`rtt wlacz`, uruchomienie WebRTC) jest zgodą
+//! nadawcy na ten strumień do wyłączenia/zamknięcia,
+//! rozłączenia albo `zgoda wylacz`, bez cichego wznowienia.
+//! Historia RTT żyje tylko w sesji i znika przy
+//! rozłączeniu, odrzuceniu, timeoutcie i `zgoda wylacz`.
 
 use crate::address_book::{AddressBook, BookError};
 use crate::call::{CallManager, CallState, InviteAction};
+use crate::rtt::{RttChannel, RttFrame, RttSnapshot, RttStatus};
 use crate::sender_consent::{SenderConsentGate, TransmissionKind};
+use crate::telemetry::Telemetry;
 use crate::thought::{validate_thought_text, ThoughtDelivery, ThoughtQueue};
 use crate::transport::{ControlMessage, Transport};
 use crate::voice::{SenderVoiceProfile, VoiceSynthesizer};
 use crate::voice_delivery::VoiceDeliveryRouter;
+use crate::webrtc::{
+    validate_ice_candidate, FakeWebRtcBackend, WebRtcBackend,
+    WebRtcConfig, WebRtcPeer, WebRtcSignal, WebRtcState,
+    WebRtcStatus,
+};
 
 pub const MAX_TEXT_MESSAGE_CHARS: usize = 1000;
 
@@ -50,6 +67,18 @@ pub struct Session<T: Transport, S: VoiceSynthesizer> {
     pub voice_router: VoiceDeliveryRouter,
     pub thoughts: ThoughtQueue,
     pub messages: Vec<ChatMessage>,
+    /// Telemetria sesji (domyślnie wyłączona); zdarzenie
+    /// `rtt.frame` niesie tylko kierunek i przedział
+    /// długości, bez treści tekstu na żywo.
+    pub telemetry: Telemetry,
+    /// Kanał RTT sesji; domyślnie wyłączony u obu stron.
+    rtt: RttChannel,
+    /// Konfiguracja ICE WebRTC wyłącznie od użytkownika;
+    /// domyślnie pusta lista, żaden obcy serwer.
+    webrtc_config: WebRtcConfig,
+    /// Peer WebRTC po jawnym uruchomieniu przez użytkownika;
+    /// `None` przed uruchomieniem.
+    webrtc: Option<WebRtcPeer>,
     /// Bramka zgody nadawcy lokalnego właściciela; zmienia
     /// ją tylko on, metodami sesji (`zgoda wlacz/wylacz`).
     sender_consent: SenderConsentGate,
@@ -81,6 +110,10 @@ impl<T: Transport, S: VoiceSynthesizer> Session<T, S> {
             voice_router,
             thoughts: ThoughtQueue::default(),
             messages: Vec::new(),
+            telemetry: Telemetry::disabled(),
+            rtt: RttChannel::new(),
+            webrtc_config: WebRtcConfig::new(),
+            webrtc: None,
             sender_consent: SenderConsentGate::new(),
             last_text_message: None,
             now: 0.0,
@@ -126,6 +159,24 @@ impl<T: Transport, S: VoiceSynthesizer> Session<T, S> {
     pub fn disable_automatic_transmissions(
         &mut self,
     ) -> Vec<ThoughtDelivery> {
+        // `zgoda wylacz` kończy też strumienie RTT i WebRTC:
+        // rozmówca dostaje rtt_state off, historia RTT znika,
+        // peer WebRTC jest zamykany; bez cichego wznowienia
+        // po ponownym `zgoda wlacz`.
+        if (self.rtt.local_enabled() || self.rtt.peer_enabled())
+            && self.audio_allowed()
+        {
+            if let Some(call_id) = self.call.call_id.clone() {
+                let _ = self.send_control_gated(
+                    TransmissionKind::ExplicitRtt,
+                    ControlMessage::RttState {
+                        call_id,
+                        enabled: false,
+                    },
+                );
+            }
+        }
+        self.reset_realtime();
         self.sender_consent.disable_automatic();
         self.last_text_message = None;
         self.thoughts.clear(
@@ -256,6 +307,7 @@ impl<T: Transport, S: VoiceSynthesizer> Session<T, S> {
             },
         )?;
         self.thoughts.clear("połączenie odrzucone");
+        self.reset_realtime();
         Ok(call_id)
     }
 
@@ -269,6 +321,7 @@ impl<T: Transport, S: VoiceSynthesizer> Session<T, S> {
             },
         );
         self.thoughts.clear("połączenie zakończone");
+        self.reset_realtime();
         Some(call_id)
     }
 
@@ -276,10 +329,34 @@ impl<T: Transport, S: VoiceSynthesizer> Session<T, S> {
         if self.call.on_remote_end(call_id) {
             self.thoughts
                 .clear("połączenie zakończone przez rozmówcę");
+            self.reset_realtime();
             true
         } else {
             false
         }
+    }
+
+    /// Zegar sesji: timeout dzwonienia kończy połączenie,
+    /// resetuje RTT (historia znika) i zamyka WebRTC, bez
+    /// cichego wznowienia. Zwraca `true`, gdy połączenie
+    /// wygasło.
+    pub fn tick(&mut self, now: f64) -> bool {
+        self.now = now;
+        if self.call.tick(now) {
+            self.reset_realtime();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Reset strumieni czasu rzeczywistego: RTT gaśnie po
+    /// obu stronach lokalnie z historią, peer WebRTC jest
+    /// zamykany. Ponowne uruchomienie tylko jawną komendą
+    /// użytkownika w nowym zaakceptowanym połączeniu.
+    fn reset_realtime(&mut self) {
+        self.rtt.reset();
+        self.close_webrtc();
     }
 
     /// Wiadomość tekstowa tylko do znajomego; nie otwiera audio.
@@ -520,6 +597,517 @@ impl<T: Transport, S: VoiceSynthesizer> Session<T, S> {
                 "system_tts"
             }
         }
+    }
+
+    // -- RTT: tekst na żywo znak po znaku --------------------
+
+    /// Status RTT sesji (local/peer, bieżące linie, historia
+    /// tylko w sesji).
+    pub fn rtt_status(&self) -> RttStatus {
+        self.rtt.status()
+    }
+
+    /// Snapshot odbieranego tekstu na żywo rozmówcy.
+    pub fn rtt_snapshot(&self) -> RttSnapshot {
+        self.rtt.snapshot()
+    }
+
+    /// `rtt wlacz/wylacz`: jawne włączenie przez lokalnego
+    /// właściciela jest zgodą nadawcy na ten strumień
+    /// (`TransmissionKind::ExplicitRtt`) do wyłączenia,
+    /// rozłączenia albo `zgoda wylacz`.
+    ///
+    /// Włączenie tylko w zaakceptowanym połączeniu ze
+    /// znajomym; przed akceptacją błąd i nic nie wychodzi.
+    /// Włączenie/wyłączenie w połączeniu wysyła
+    /// `ControlMessage::RttState`. Wyłączenie zatrzymuje
+    /// strumień natychmiast i czyści bieżący tekst, historię
+    /// i bufory lokalnie. Domyślnie RTT jest wyłączony u obu
+    /// stron i automatyczny RTT w tle nie istnieje: wysyłka
+    /// wymaga włączenia u obu końców.
+    pub fn set_rtt_enabled(
+        &mut self,
+        enabled: bool,
+    ) -> Result<RttStatus, String> {
+        if enabled {
+            if self.rtt.local_enabled() {
+                return Ok(self.rtt.status());
+            }
+            if !self.audio_allowed() {
+                return Err(
+                    "RTT tylko w zaakceptowanym połączeniu:                      najpierw zadzwon do znajomego i poczekaj                      na akceptację. Nic nie wysłano."
+                        .to_string(),
+                );
+            }
+            if !self.book.can_connect(&self.peer_id) {
+                return Err(format!(
+                    "Brak połączenia z {}: RTT tylko do                      aktywnego znajomego z książki. Nic nie                      wysłano.",
+                    self.peer_id
+                ));
+            }
+            self.sender_consent
+                .authorize(TransmissionKind::ExplicitRtt)
+                .map_err(|error| error.to_string())?;
+            self.rtt.set_local_enabled(true);
+            let call_id = self.call.call_id.clone().unwrap_or_default();
+            self.send_control_gated(
+                TransmissionKind::ExplicitRtt,
+                ControlMessage::RttState {
+                    call_id,
+                    enabled: true,
+                },
+            )?;
+        } else {
+            let was_enabled = self.rtt.local_enabled()
+                || self.rtt.peer_enabled();
+            self.rtt.set_local_enabled(false);
+            if was_enabled && self.audio_allowed() {
+                if let Some(call_id) = self.call.call_id.clone() {
+                    self.send_control_gated(
+                        TransmissionKind::ExplicitRtt,
+                        ControlMessage::RttState {
+                            call_id,
+                            enabled: false,
+                        },
+                    )?;
+                }
+            }
+        }
+        Ok(self.rtt.status())
+    }
+
+    /// Stan RTT zgłoszony przez rozmówcę (`rtt_state`).
+    /// Przyjmowany tylko w zaakceptowanym połączeniu ze
+    /// znajomym; inaczej `false` i nic się nie zmienia.
+    /// Wyłączenie przez odbiorcę blokuje wysyłkę natychmiast
+    /// (jego bieżąca linia znika, historia sesji zostaje do
+    /// rozłączenia).
+    pub fn on_rtt_state(&mut self, enabled: bool) -> bool {
+        if !self.audio_allowed()
+            || !self.book.can_connect(&self.peer_id)
+        {
+            return false;
+        }
+        self.rtt.set_peer_enabled(enabled);
+        true
+    }
+
+    fn check_rtt_can_send(&self) -> Result<String, String> {
+        if !self.audio_allowed() {
+            return Err(
+                "RTT tylko w zaakceptowanym połączeniu: nic                  nie wysłano."
+                    .to_string(),
+            );
+        }
+        if !self.book.can_connect(&self.peer_id) {
+            return Err(format!(
+                "Brak połączenia z {}: RTT tylko do aktywnego                  znajomego z książki. Nic nie wysłano.",
+                self.peer_id
+            ));
+        }
+        if !self.rtt.local_enabled() {
+            return Err(
+                "RTT wyłączony u Ciebie: włącz jawną komendą                  rtt wlacz. Nic nie wysłano."
+                    .to_string(),
+            );
+        }
+        if !self.rtt.peer_enabled() {
+            return Err(
+                "RTT wyłączony u rozmówcy: wysyłka tylko, gdy                  oba końce włączyły RTT. Nic nie wysłano."
+                    .to_string(),
+            );
+        }
+        self.sender_consent
+            .authorize(TransmissionKind::ExplicitRtt)
+            .map_err(|error| error.to_string())?;
+        Ok(self.call.call_id.clone().unwrap_or_default())
+    }
+
+    fn send_rtt_frame(
+        &mut self,
+        frame: RttFrame,
+        telemetry_length: usize,
+    ) -> Result<(), String> {
+        self.telemetry
+            .record_rtt_frame("out", telemetry_length);
+        self.send_control_gated(
+            TransmissionKind::ExplicitRtt,
+            ControlMessage::from(frame),
+        )
+    }
+
+    /// Tekst na żywo znak po znaku: ramki insert maks. 32
+    /// znaki, limit bieżącej linii 1000 znaków i tempo maks.
+    /// 100 znaków/s wg zegara sesji (`set_now`). Nadmiar =
+    /// błąd i nic nie wychodzi dla tego wywołania. Zwraca
+    /// liczbę wysłanych znaków.
+    pub fn send_rtt_text(
+        &mut self,
+        text: &str,
+    ) -> Result<usize, String> {
+        let call_id = self.check_rtt_can_send()?;
+        let frames =
+            self.rtt.make_insert_frames(&call_id, text, self.now)?;
+        let sent: usize =
+            frames.iter().map(|f| f.text.chars().count()).sum();
+        for frame in frames {
+            let length = frame.text.chars().count();
+            self.send_rtt_frame(frame, length)?;
+        }
+        Ok(sent)
+    }
+
+    /// Backspace na żywo: usuwa `count` znaków bieżącej linii
+    /// u rozmówcy (przycinane do długości linii). Zwraca
+    /// liczbę faktycznie usuniętych znaków.
+    pub fn send_rtt_backspace(
+        &mut self,
+        count: usize,
+    ) -> Result<usize, String> {
+        let call_id = self.check_rtt_can_send()?;
+        let frame = self.rtt.make_backspace_frame(&call_id, count);
+        let removed = frame.count;
+        self.send_rtt_frame(frame, removed)?;
+        Ok(removed)
+    }
+
+    /// Newline na żywo: zamyka bieżącą linię do historii
+    /// sesji u rozmówcy. Zwraca 1 (jedna ramka).
+    pub fn send_rtt_newline(&mut self) -> Result<usize, String> {
+        let call_id = self.check_rtt_can_send()?;
+        let frame = self.rtt.make_newline_frame(&call_id);
+        self.send_rtt_frame(frame, 0)?;
+        Ok(1)
+    }
+
+    /// Clear na żywo: czyści bieżącą linię u rozmówcy
+    /// (historia sesji zostaje). Zwraca 1 (jedna ramka).
+    pub fn send_rtt_clear(&mut self) -> Result<usize, String> {
+        let call_id = self.check_rtt_can_send()?;
+        let frame = self.rtt.make_clear_frame(&call_id);
+        self.send_rtt_frame(frame, 0)?;
+        Ok(1)
+    }
+
+    /// Odebrana ramka RTT rozmówcy. Tylko peer friend+enabled
+    /// tej sesji, w zaakceptowanym połączeniu i przy lokalnie
+    /// włączonym RTT; inaczej `None` i nic się nie zmienia.
+    /// Duplikaty są odrzucane, kolejność odtwarza bufor
+    /// (ramka z przyszłości czeka na brakującą; duża luka =
+    /// przeskok do najstarszej z bufora). Zwraca snapshot
+    /// bieżącej linii i historii po zastosowaniu ramek albo
+    /// `None`, gdy ramka była duplikatem / czeka w buforze.
+    pub fn receive_rtt_frame(
+        &mut self,
+        sender_selector: &str,
+        frame: RttFrame,
+    ) -> Option<RttSnapshot> {
+        let sender_is_peer = self
+            .book
+            .require_friend(sender_selector)
+            .map(|user| user.id == self.peer_id)
+            .unwrap_or(false);
+        if !sender_is_peer
+            || !self.audio_allowed()
+            || !self.rtt.local_enabled()
+            || self.call.call_id.as_deref()
+                != Some(frame.call_id.as_str())
+        {
+            return None;
+        }
+        let (snapshot, applied_lengths) =
+            self.rtt.apply_frame(frame)?;
+        for length in applied_lengths {
+            self.telemetry.record_rtt_frame("in", length);
+        }
+        Some(snapshot)
+    }
+
+    // -- WebRTC: interfejs bez prawdziwego stosu -------------
+
+    /// Konfiguracja ICE WebRTC wyłącznie od użytkownika
+    /// (domyślnie pusta lista, żaden obcy serwer STUN/TURN).
+    pub fn webrtc_config(&self) -> &WebRtcConfig {
+        &self.webrtc_config
+    }
+
+    /// Ustawienie serwerów STUN/TURN przez lokalnego
+    /// właściciela. Samo ustawienie nic nie wysyła i z nikim
+    /// się nie łączy; w trakcie aktywnego WebRTC zmiana jest
+    /// odrzucana (najpierw zamknij/rozłącz).
+    pub fn set_webrtc_config(
+        &mut self,
+        config: WebRtcConfig,
+    ) -> Result<(), String> {
+        config.validate()?;
+        if matches!(
+            self.webrtc.as_ref().map(|peer| peer.state()),
+            Some(WebRtcState::Connecting | WebRtcState::Connected)
+        ) {
+            return Err(
+                "WebRTC aktywny: konfiguracji ICE nie zmieniam                  w trakcie strumienia."
+                    .to_string(),
+            );
+        }
+        self.webrtc_config = config;
+        Ok(())
+    }
+
+    /// Status WebRTC sesji (stan, liczba serwerów ICE
+    /// użytkownika, backend; prawdziwy stos w Ruście bez
+    /// crates.io jest niedostępny — `real_stack_available`
+    /// zawsze `false`).
+    pub fn webrtc_status(&self) -> WebRtcStatus {
+        WebRtcStatus {
+            state: self
+                .webrtc
+                .as_ref()
+                .map(|peer| peer.state())
+                .unwrap_or(WebRtcState::Idle),
+            ice_server_count: self.webrtc_config.ice_servers.len(),
+            backend: self
+                .webrtc
+                .as_ref()
+                .map(|peer| peer.backend_name()),
+            real_stack_available: false,
+            local_sdp_present: self
+                .webrtc
+                .as_ref()
+                .map(|peer| peer.local_sdp_present())
+                .unwrap_or(false),
+            remote_sdp_present: self
+                .webrtc
+                .as_ref()
+                .map(|peer| peer.remote_sdp_present())
+                .unwrap_or(false),
+            ice_candidates_received: self
+                .webrtc
+                .as_ref()
+                .map(|peer| peer.ice_candidates_received())
+                .unwrap_or(0),
+        }
+    }
+
+    /// Jawne uruchomienie WebRTC przez lokalnego właściciela
+    /// na fałszywym backendzie (jedyny w rdzeniu Rust bez
+    /// crates.io; prawdziwy stos nie istnieje). Zgoda
+    /// nadawcy na ten strumień
+    /// (`TransmissionKind::ExplicitWebRtc`) do zamknięcia,
+    /// rozłączenia albo `zgoda wylacz`.
+    pub fn start_webrtc(&mut self) -> Result<WebRtcStatus, String> {
+        self.start_webrtc_with_backend(Box::new(
+            FakeWebRtcBackend::new(),
+        ))
+    }
+
+    /// Jak [`Session::start_webrtc`], z wstrzykniętym
+    /// backendem (miejsce na prawdziwy stos, gdy będzie).
+    /// Tylko w zaakceptowanym połączeniu ze znajomym; przed
+    /// akceptacją błąd i nic nie wychodzi. Samo uruchomienie
+    /// nic nie wysyła — offer/answer/ICE idą osobnymi
+    /// metodami sygnalizacji.
+    pub fn start_webrtc_with_backend(
+        &mut self,
+        backend: Box<dyn WebRtcBackend>,
+    ) -> Result<WebRtcStatus, String> {
+        if matches!(
+            self.webrtc.as_ref().map(|peer| peer.state()),
+            Some(WebRtcState::Connecting | WebRtcState::Connected)
+        ) {
+            return Err(
+                "WebRTC już aktywny w tej sesji.".to_string()
+            );
+        }
+        if !self.audio_allowed() {
+            return Err(
+                "WebRTC tylko w zaakceptowanym połączeniu:                  najpierw zadzwon do znajomego i poczekaj na                  akceptację. Nic nie wysłano."
+                    .to_string(),
+            );
+        }
+        if !self.book.can_connect(&self.peer_id) {
+            return Err(format!(
+                "Brak połączenia z {}: WebRTC tylko do                  aktywnego znajomego z książki. Nic nie                  wysłano.",
+                self.peer_id
+            ));
+        }
+        self.sender_consent
+            .authorize(TransmissionKind::ExplicitWebRtc)
+            .map_err(|error| error.to_string())?;
+        self.webrtc = Some(WebRtcPeer::new(backend));
+        Ok(self.webrtc_status())
+    }
+
+    fn check_webrtc_can_signal(&self) -> Result<String, String> {
+        if !self.audio_allowed() {
+            return Err(
+                "Sygnalizacja WebRTC tylko w zaakceptowanym                  połączeniu: nic nie wysłano."
+                    .to_string(),
+            );
+        }
+        if !self.book.can_connect(&self.peer_id) {
+            return Err(format!(
+                "Brak połączenia z {}: sygnalizacja WebRTC                  tylko do aktywnego znajomego z książki. Nic                  nie wysłano.",
+                self.peer_id
+            ));
+        }
+        match self.webrtc.as_ref().map(|peer| peer.state()) {
+            Some(WebRtcState::Connecting | WebRtcState::Connected) => {
+            }
+            _ => {
+                return Err(
+                    "WebRTC nieuruchomiony: najpierw jawne                      uruchomienie przez użytkownika (zgoda na                      strumień). Nic nie wysłano."
+                        .to_string(),
+                );
+            }
+        }
+        self.sender_consent
+            .authorize(TransmissionKind::ExplicitWebRtc)
+            .map_err(|error| error.to_string())?;
+        Ok(self.call.call_id.clone().unwrap_or_default())
+    }
+
+    fn send_webrtc_signal(
+        &mut self,
+        call_id: String,
+        signal: WebRtcSignal,
+    ) -> Result<(), String> {
+        signal.validate()?;
+        self.send_control_gated(
+            TransmissionKind::ExplicitWebRtc,
+            ControlMessage::WebRtcSignal { call_id, signal },
+        )
+    }
+
+    /// SDP offer do znajomego transportem sesji. Wymaga
+    /// jawnego uruchomienia WebRTC i zaakceptowanego
+    /// połączenia; inaczej błąd i nic nie wychodzi.
+    pub fn send_webrtc_offer(&mut self) -> Result<String, String> {
+        let call_id = self.check_webrtc_can_signal()?;
+        let config = self.webrtc_config.clone();
+        let sdp = self
+            .webrtc
+            .as_mut()
+            .expect("check_webrtc_can_signal sprawdził peer")
+            .create_offer(&config)?;
+        self.send_webrtc_signal(
+            call_id,
+            WebRtcSignal::Offer { sdp: sdp.clone() },
+        )?;
+        Ok(sdp)
+    }
+
+    /// Kandydat ICE do znajomego transportem sesji; reguły
+    /// jak przy offer.
+    pub fn send_webrtc_ice_candidate(
+        &mut self,
+        candidate: &str,
+    ) -> Result<(), String> {
+        let call_id = self.check_webrtc_can_signal()?;
+        validate_ice_candidate(candidate)?;
+        self.send_webrtc_signal(
+            call_id,
+            WebRtcSignal::IceCandidate {
+                candidate: candidate.to_string(),
+            },
+        )
+    }
+
+    /// Odebrana sygnalizacja WebRTC rozmówcy. Tylko peer
+    /// friend+enabled tej sesji, w zaakceptowanym połączeniu,
+    /// przy lokalnie uruchomionym WebRTC (jawna zgoda na
+    /// strumień) i zgodnym `call_id`; inaczej błąd i nic się
+    /// nie zmienia ani nie wychodzi. Offer generuje answer
+    /// wysyłany z powrotem do znajomego (zwracany jako
+    /// `Some(signal)`); answer/ICE zwracają `None`.
+    pub fn receive_webrtc_signal(
+        &mut self,
+        sender_selector: &str,
+        call_id: &str,
+        signal: WebRtcSignal,
+    ) -> Result<Option<WebRtcSignal>, String> {
+        let sender_is_peer = self
+            .book
+            .require_friend(sender_selector)
+            .map(|user| user.id == self.peer_id)
+            .unwrap_or(false);
+        if !sender_is_peer {
+            return Err(
+                "Sygnalizacja WebRTC od obcego albo nieznajomego:                  odrzucona, nic nie wysłano."
+                    .to_string(),
+            );
+        }
+        if self.call.call_id.as_deref() != Some(call_id) {
+            return Err(
+                "Sygnalizacja WebRTC dla innego połączenia:                  odrzucona, nic nie wysłano."
+                    .to_string(),
+            );
+        }
+        let own_call_id = self.check_webrtc_can_signal()?;
+        signal.validate()?;
+        let config = self.webrtc_config.clone();
+        let peer = self
+            .webrtc
+            .as_mut()
+            .expect("check_webrtc_can_signal sprawdził peer");
+        match signal {
+            WebRtcSignal::Offer { sdp } => {
+                let answer = peer.accept_offer(&config, &sdp)?;
+                let answer_signal =
+                    WebRtcSignal::Answer { sdp: answer };
+                self.send_webrtc_signal(
+                    own_call_id,
+                    answer_signal.clone(),
+                )?;
+                Ok(Some(answer_signal))
+            }
+            WebRtcSignal::Answer { sdp } => {
+                peer.accept_answer(&sdp)?;
+                Ok(None)
+            }
+            WebRtcSignal::IceCandidate { candidate } => {
+                peer.add_ice_candidate(&candidate)?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// Zamknięcie WebRTC przez lokalnego właściciela (też
+    /// przy rozłączeniu i `zgoda wylacz`). Bez cichego
+    /// wznowienia: ponowne uruchomienie tylko jawną komendą
+    /// w zaakceptowanym połączeniu. Zwraca, czy peer był
+    /// aktywny.
+    pub fn close_webrtc(&mut self) -> bool {
+        match self.webrtc.as_mut() {
+            Some(peer)
+                if peer.state() != WebRtcState::Closed =>
+            {
+                peer.close();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Ramka audio z WebRTC: dostarczenie kanałem odbiorcy
+    /// (słuchawki/V2K, wyciszenie w każdej chwili) z bramką
+    /// znajomy + akceptacja, jak pozostałe ramki głosu;
+    /// dodatkowo WebRTC musi być połączony.
+    pub fn receive_webrtc_audio(
+        &mut self,
+        sender_id: &str,
+        pcm: &[u8],
+    ) -> crate::voice_delivery::DeliveryResult {
+        if self.webrtc_status().state != WebRtcState::Connected {
+            return crate::voice_delivery::DeliveryResult {
+                status: "blocked",
+                channel: self.voice_router.preferred,
+                reason: Some(
+                    "WebRTC niepołączony: audio zablokowane."
+                        .to_string(),
+                ),
+            };
+        }
+        self.receive_audio_frame(sender_id, pcm)
     }
 
     /// Odebrana ramka głosu: dostarczenie kanałem odbiorcy

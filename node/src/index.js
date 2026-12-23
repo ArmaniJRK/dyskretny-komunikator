@@ -25,7 +25,16 @@
 // z tokenem zgody na dokładnie tę treść, bez dostępu do książki,
 // lokalizacji i innych rozmów; backend DeepSeek (klucz tylko
 // z DEEPSEEK_API_KEY) albo lokalna Ollama, odpowiedź głosem
-// systemowym, nigdy sklonowanym.
+// systemowym, nigdy sklonowanym. RTT (rtt.js): tekst na żywo
+// znak po znaku tylko w zaakceptowanym połączeniu ze znajomym,
+// domyślnie wyłączony u obu stron, jawne włączenie jest zgodą
+// na strumień, historia tylko w sesji; własna implementacja
+// wzorowana na RFC 4103, nie zgodność z operatorem, chatbot
+// RTT nie dotyczy. WebRTC (webrtc.js): Node nie ma wbudowanego
+// RTCPeerConnection, więc interfejs z wstrzykiwanym backendem
+// (przeglądarkowy albo pakiet użytkownika, fake do testów),
+// STUN/TURN tylko z konfiguracji użytkownika, sygnalizacja
+// SDP/ICE tylko do znajomego po akceptacji, zgoda wylacz zamyka.
 
 export {
   ALTERNATIVE_ID_TYPES,
@@ -118,6 +127,31 @@ export {
   normalizeConsentKind,
 } from './sender-consent.js';
 export { MAX_TEXT_MESSAGE_CHARS, Session } from './session.js';
+export {
+  RTT_MAX_CHARS_PER_SECOND,
+  RTT_MAX_CHUNK_CHARS,
+  RTT_MAX_HISTORY_LINES,
+  RTT_MAX_LINE_CHARS,
+  RTT_OPS,
+  RTT_OP_BACKSPACE,
+  RTT_OP_CLEAR,
+  RTT_OP_INSERT,
+  RTT_OP_NEWLINE,
+  RTT_REORDER_WINDOW,
+  RttChannel,
+  RttError,
+  normalizeRttFrame,
+} from './rtt.js';
+export {
+  FakeRtcBackend,
+  FakeRtcPeerConnection,
+  WEBRTC_ENV_ICE_SERVERS,
+  WebRtcError,
+  WebRtcTransport,
+  iceServersFromEnv,
+  normalizeIceServers,
+  rtcBackendFromGlobal,
+} from './webrtc.js';
 export { helpText, normalizeCommandWord, parseCommand } from './commands.js';
 export {
   HttpXcapTransport,

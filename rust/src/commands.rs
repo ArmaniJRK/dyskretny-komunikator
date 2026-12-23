@@ -3,7 +3,11 @@
 //! dodaj adres, dodaj telefon, id telefon, zgoda
 //! wlacz/wylacz/status (bramka zgody nadawcy na transmisje
 //! automatyczne lokalnego właściciela; jawna komenda jest
-//! zgodą na tę jedną transmisję) oraz chatbot
+//! zgodą na tę jedną transmisję), rtt wlacz/wylacz/status
+//! i rtt <tekst> (tekst na żywo znak po znaku tylko
+//! w zaakceptowanym połączeniu ze znajomym, domyślnie
+//! wyłączony u obu stron; jawne rtt wlacz to zgoda na ten
+//! strumień) oraz chatbot
 //! wlacz/wylacz/status i pytanie do chatbota (bota, nie
 //! człowieka): `chatbot <tekst>` albo `wiadomosc do
 //! chatbota <tekst>` — jawna komenda tworzy token zgody na
@@ -47,6 +51,15 @@ pub enum Command {
     /// status): chatbot to bot, nie człowiek ani znajomy;
     /// domyślnie wyłączony, włącza lokalny właściciel.
     ChatbotControl { argument: String },
+    /// `rtt wlacz|wylacz|status` (gołe `rtt` = status):
+    /// tekst na żywo znak po znaku tylko w zaakceptowanym
+    /// połączeniu ze znajomym, domyślnie wyłączony u obu
+    /// stron. Argument znormalizowany: `wlacz`, `wylacz`,
+    /// `status` (też `on`/`off`/`enable`/`disable`).
+    RttControl { argument: String },
+    /// `rtt <tekst>`: tekst pisany na żywo do znajomego
+    /// (ramki znak po znaku + newline na końcu linii).
+    RttText { text: String },
     /// `chatbot <tekst>` albo `wiadomosc do chatbota
     /// <tekst>`: jawne pytanie użytkownika do bota; komenda
     /// jest zgodą (tokenem) na dokładnie tę treść.
@@ -138,6 +151,28 @@ pub fn parse_command(text: &str) -> Command {
             text: tokens[3..].join(" "),
         };
     }
+    if normalized[0] == "rtt" {
+        // "rtt wlacz|wylacz|status" steruje strumieniem
+        // tekstu na żywo, każdy inny tekst po "rtt" jest
+        // pisany na żywo do znajomego (jak w Pythonie).
+        if normalized.len() == 1 {
+            return Command::RttControl {
+                argument: "status".to_string(),
+            };
+        }
+        if normalized.len() == 2
+            && matches!(
+                normalized[1].as_str(),
+                "wlacz" | "wylacz" | "status" | "on" | "off"
+                    | "enable" | "disable"
+            )
+        {
+            return Command::RttControl {
+                argument: normalized[1].clone(),
+            };
+        }
+        return Command::RttText { text: rest };
+    }
     if normalized[0] == "chatbot" {
         // "chatbot wlacz|wylacz|status" steruje botem, każdy
         // inny tekst po "chatbot" to pytanie użytkownika
@@ -228,6 +263,12 @@ pub fn help_text() -> &'static str {
      \x20                         wysyłka, telemetria, XCAP)\n\
      \x20 zgoda wylacz            wyłącz je i wyczyść kolejkę myśli\n\
      \x20 zgoda status            stan bramki zgody nadawcy\n\
+     \x20 rtt wlacz               włącz RTT (tekst na żywo znak po\n\
+     \x20                         znaku; tylko w zaakceptowanym\n\
+     \x20                         połączeniu, oba końce włączają)\n\
+     \x20 rtt wylacz              wyłącz RTT i wyczyść historię\n\
+     \x20 rtt status              stan RTT (gołe rtt = status)\n\
+     \x20 rtt <tekst>             tekst na żywo do znajomego\n\
      \x20 chatbot wlacz           włącz chatbota (bot, nie człowiek;\n\
      \x20                         domyślnie wyłączony)\n\
      \x20 chatbot wylacz          wyłącz chatbota i wyczyść historię\n\

@@ -20,7 +20,8 @@ z stdin: `ksiazka`, `zadzwon do bakita`, `odbierz`, `odrzuc`,
 `dodaj adres <id> <ID>`, `dodaj telefon <id> <numer>`,
 `id telefon <numer>`, `zgoda wlacz|wylacz|status`,
 `chatbot wlacz|wylacz|status`, `chatbot <tekst>`,
-`wiadomosc do chatbota <tekst>`, `koniec`.
+`wiadomosc do chatbota <tekst>`, `rtt wlacz|wylacz|status`,
+`rtt <tekst>`, `koniec`.
 
 ## Reguła ID użytkownika
 
@@ -150,6 +151,64 @@ flaga obecności klucza, nigdy sam klucz — nie trafia on do
 statusu, logów ani `Debug`. Bez backendu/klucza chatbot
 jest niedostępny z powodem w `chatbot status`.
 
+## RTT (tekst na żywo)
+
+RTT (Real-Time Text, `src/rtt.rs`, odpowiednik `rtt.py`):
+tekst pisany znak po znaku pojawia się u odbiorcy w trakcie
+pisania, jak opcja połączeń RTT w telefonie. Tylko
+w zaakceptowanym połączeniu ze znajomym (friend+enabled),
+domyślnie wyłączony u obu stron; jawne włączenie komendą
+`rtt wlacz` jest zgodą nadawcy na ten strumień
+(`TransmissionKind::ExplicitRtt`) do wyłączenia, rozłączenia
+albo `zgoda wylacz`, automatyczny RTT w tle nie istnieje.
+Wysyłka tylko, gdy oba końce włączyły RTT; odbiorca
+i nadawca wyłączają w każdej chwili (`rtt wylacz` wysyła
+`rtt_state off`, druga strona przestaje wysyłać), wyłączenie
+czyści bieżący tekst, historię i bufory lokalnie. Ramki
+(`ControlMessage::Rtt`/`RttState`) mają numer sekwencji od 0
+i operacje insert/backspace/newline/clear; odbiorca
+odrzuca duplikaty i odtwarza kolejność buforem (duża luka =
+przeskok do najstarszej ramki z bufora). Limity: chunk maks.
+32 znaki, bieżąca linia maks. 1000 znaków, historia maks.
+100 linii tylko w sesji (znika przy rozłączeniu, odrzuceniu,
+timeoutcie i `zgoda wylacz`, bez cichego wznowienia), tempo
+wysyłki maks. 100 znaków/s wg zegara sesji. Komendy:
+`rtt wlacz|wylacz|status` (gołe `rtt` = status) i
+`rtt <tekst>` (tekst na żywo + newline). Telemetria zdarzenia
+`rtt.frame` niesie tylko kierunek i przedział długości, bez
+treści. Uczciwie: to własna implementacja wzorowana na
+RFC 4103, nie zgodność z operatorem komórkowym ani
+z systemowym RTT telefonu; chatbot RTT nie dotyczy (bot
+odpowiada całościowo i zawsze jest oznaczony jako bot).
+
+## WebRTC (interfejs, bez prawdziwego stosu)
+
+WebRTC jest w rdzeniu Rust jako interfejs i reguły
+(`src/webrtc.rs`), uczciwie BEZ prawdziwego stosu: prawdziwy
+stos WebRTC (ICE/DTLS/SRTP, kodeki) w Rust bez zależności
+z crates.io nie istnieje, a ten port używa tylko biblioteki
+standardowej. Są typy sygnalizacji SDP/ICE
+(`ControlMessage::WebRtcSignal`: offer/answer/kandydat ICE),
+konfiguracja STUN/TURN wyłącznie od użytkownika (domyślnie
+pusta lista ICE, żaden obcy serwer nie jest wpisany na stałe
+i nic nie łączy się z siecią z własnej inicjatywy;
+poświadczenia TURN nie trafiają do `Debug`/logów), bramka
+zgody nadawcy (jawne uruchomienie przez użytkownika to zgoda
+na strumień, `TransmissionKind::ExplicitWebRtc`, do
+zamknięcia, rozłączenia albo `zgoda wylacz`, bez cichego
+wznowienia), kanał odbiorcy dla audio (słuchawki/V2K,
+wyciszenie w każdej chwili) i fałszywy backend do testów
+(`FakeWebRtcBackend`, wyraźnie oznaczone fałszywe SDP, zero
+sieci). Sygnalizacja tylko do znajomego (friend+enabled)
+i tylko w zaakceptowanym połączeniu; obcy, nikt przed
+akceptacją i nikt bez jawnego uruchomienia nie dostaje
+offer/answer/ICE. Prawdziwy backend można wstrzyknąć przez
+trait `WebRtcBackend` (`Session::start_webrtc_with_backend`),
+gdy pojawi się implementacja. Status per język: Python ma
+`webrtc_transport.py` z prawdziwym, opcjonalnym backendem
+aiortc (bez pakietu transport zgłasza niedostępność), Rust ma
+interfejs, reguły i fake backend; Node/Kotlin WebRTC nie mają.
+
 ## Przeportowane
 
 - Książka adresowa (`src/address_book.rs`): friend/enabled,
@@ -195,12 +254,26 @@ jest niedostępny z powodem w `chatbot status`.
   oznaczona i głosem systemowym, historia tylko w sesji;
   trait backendu + fake do testów, prawdziwe API
   DeepSeek/OpenAI/Ollama w Pythonie (patrz „Chatbot" wyżej).
+- RTT (`src/rtt.rs`, ramki w `src/transport.rs`, sesja
+  w `src/session.rs`): tekst na żywo znak po znaku tylko
+  w zaakceptowanym połączeniu ze znajomym, domyślnie
+  wyłączony u obu stron, `rtt wlacz/wylacz/status`,
+  `rtt <tekst>`, seq/duplikaty/bufor kolejności, limity
+  32/1000/100/100 znaków/s, historia tylko w sesji,
+  telemetria `rtt.frame` bez treści (patrz „RTT" wyżej).
+- WebRTC (`src/webrtc.rs`): interfejs i reguły bez
+  prawdziwego stosu — pusta domyślna lista ICE (STUN/TURN
+  tylko od użytkownika), sygnalizacja SDP/ICE tylko do
+  znajomego po akceptacji i po jawnym uruchomieniu, kanał
+  odbiorcy, zamknięcie przy `zgoda wylacz`, fałszywy backend
+  do testów (patrz „WebRTC" wyżej).
 - Komendy CLI (`src/commands.rs`, `src/main.rs`): odpowiedniki
   `zadzwon` (cel: id, adres sieciowy albo numer telefonu),
   `rozlacz`, `mysl`, `wiadomosc`, `ksiazka`, `kanal`,
   `dodaj adres`, `dodaj telefon`, `id telefon`,
   `zgoda wlacz/wylacz/status`, `chatbot wlacz/wylacz/status`,
-  `chatbot <tekst>`, `wiadomosc do chatbota <tekst>`.
+  `chatbot <tekst>`, `wiadomosc do chatbota <tekst>`,
+  `rtt wlacz/wylacz/status`, `rtt <tekst>`.
 - Klient XCAP (`src/xcap.rs`): resource-lists i pres-rules
   mapowane na friend+enabled, transport pamięciowy, ETag/
   If-Match, domyślnie wyłączony bez konfiguracji. Telemetria
@@ -208,7 +281,17 @@ jest niedostępny z powodem w `chatbot status`.
   domyślnie wyłączona, bez sieci.
 - Testy (`tests/core.rs` 29 sztuk + `tests/parity.rs` 23 sztuki
   + `tests/sender_consent.rs` 9 sztuk + `tests/chatbot.rs`
-  10 sztuk, razem 71, `cargo test --offline`): chatbot
+  10 sztuk + `tests/rtt.rs` 8 sztuk + `tests/webrtc.rs`
+  6 sztuk, razem 85, `cargo test --offline`): RTT (znaki na
+  żywo przed końcem wiadomości, blokada przed akceptacją
+  i do włączenia u obu stron, obcy nadawca odrzucony,
+  wyłączenie przez odbiorcę i nadawcę, duplikaty/kolejność
+  i przeskok przy luce, historia czyszczona po rozłączeniu
+  i `zgoda wylacz`, limit tempa/długości, telemetria bez
+  treści), WebRTC (brak domyślnych serwerów ICE, blokada
+  przed akceptacją/dla obcego/bez jawnego uruchomienia,
+  offer/answer/ICE przez fałszywy transport, zamknięcie przy
+  `zgoda wylacz`, audio kanałem odbiorcy), chatbot
   domyślnie wyłączony i nieznajomy, nie pisze pierwszy,
   odpowiedź oznaczona głosem systemowym, bez backendu/klucza
   niedostępny z powodem, brak tokenu zgody blokuje, historia
@@ -248,11 +331,13 @@ przyszłe backendy, dziś działa tekst i odtwarzanie audio.
 | `voice_delivery.py` | `voice_delivery.rs` |
 | `xcap.py: XcapClient` | `xcap.rs: XcapClient` (transport pamięciowy; HTTP bez crates nieprzeportowany) |
 | `telemetry.py: Telemetry`, biała lista | `telemetry.rs: Telemetry`, biała lista |
-| brak odpowiednika w Pythonie (nowy moduł Rust) | `sender_consent.rs: SenderConsentGate` (bramka zgody nadawcy) |
+| `sender_consent.py: SenderConsentGate` | `sender_consent.rs: SenderConsentGate` (bramka zgody nadawcy) |
 | `chatbot.py` (prawdziwe API DeepSeek/OpenAI/Ollama) | `chatbot.rs: Chatbot/ChatbotBackend` (interfejs + fake; HTTP/TLS bez crates nieprzeportowane) |
+| `rtt.py: RttChannel/RttFrame` | `rtt.rs: RttChannel/RttFrame` (tekst na żywo; własna implementacja wzorowana na RFC 4103) |
+| `webrtc_transport.py` (prawdziwy opcjonalny backend aiortc) | `webrtc.rs` (interfejs + fake backend; prawdziwy stos bez crates niedostępny) |
 | `communicator.py: parse_thought_command` | `commands.rs` |
 | transport w pamięci do testów | `transport.rs` |
-| `tests/test_*.py` | `tests/core.rs`, `tests/parity.rs`, `tests/sender_consent.rs`, `tests/chatbot.rs` |
+| `tests/test_*.py` | `tests/core.rs`, `tests/parity.rs`, `tests/sender_consent.rs`, `tests/chatbot.rs`, `tests/rtt.rs`, `tests/webrtc.rs` |
 
 ## Tabela Rust2py (odwrotność Py2rust)
 
@@ -267,12 +352,14 @@ przyszłe backendy, dziś działa tekst i odtwarzanie audio.
 | `voice_delivery.rs` | `voice_delivery.py` |
 | `xcap.rs: XcapClient` | `xcap.py: XcapClient` |
 | `telemetry.rs: Telemetry` | `telemetry.py: Telemetry` |
-| `sender_consent.rs: SenderConsentGate` | brak odpowiednika w Pythonie (do przeportowania) |
+| `sender_consent.rs: SenderConsentGate` | `sender_consent.py: SenderConsentGate` |
 | `chatbot.rs: Chatbot/ChatbotBackend` (interfejs + fake) | `chatbot.py` (prawdziwe API DeepSeek/OpenAI/Ollama) |
+| `rtt.rs: RttChannel/RttFrame` | `rtt.py: RttChannel/RttFrame` |
+| `webrtc.rs` (interfejs + fake backend) | `webrtc_transport.py` (prawdziwy opcjonalny backend aiortc) |
 | `commands.rs` | `communicator.py: parse_thought_command` |
 | `transport.rs` | transport w pamięci do testów |
 | `main.rs` / `lib.rs` | CLI / moduły Pythona w roocie repo |
-| `tests/core.rs`, `tests/parity.rs`, `tests/sender_consent.rs`, `tests/chatbot.rs` | `tests/test_*.py` |
+| `tests/core.rs`, `tests/parity.rs`, `tests/sender_consent.rs`, `tests/chatbot.rs`, `tests/rtt.rs`, `tests/webrtc.rs` | `tests/test_*.py` |
 
 Python jest implementacją odniesienia i ma więcej niż rdzeń
 Rust: kryptografię sieciową, transport UDP/Tor/Redis, GUI, ASR,
@@ -297,10 +384,11 @@ Rust ma go nieprzeportowanego bez crates):
 | `voice_delivery.rs` | `VoiceDelivery.kt` |
 | `xcap.rs: XcapClient` | `Xcap.kt: XcapClient` (+ `XcapHttp.kt` na JVM) |
 | `telemetry.rs` | `Telemetry.kt` |
-| `sender_consent.rs` | brak odpowiednika w Kotlinie (do przeportowania) |
-| `chatbot.rs` | brak odpowiednika w Kotlinie (do przeportowania) |
+| `sender_consent.rs` | `SenderConsent.kt: SenderConsent` |
+| `chatbot.rs` (interfejs + fake) | `Chatbot.kt` + `ChatbotHttp.kt` (HTTP na JVM) |
+| `rtt.rs` / `webrtc.rs` (interfejs + fake) | — (RTT/WebRTC w Kotlinie jeszcze nie ma) |
 | `transport.rs` / `commands.rs` / `main.rs` | `Transport.kt` / `Commands.kt` / `Main.kt` |
-| `tests/core.rs`, `tests/parity.rs`, `tests/sender_consent.rs`, `tests/chatbot.rs` | `test/CoreTest.kt` |
+| `tests/core.rs`, `tests/parity.rs`, `tests/sender_consent.rs`, `tests/chatbot.rs`, `tests/rtt.rs`, `tests/webrtc.rs` | `test/CoreTest.kt` |
 
 ## Nieprzeportowane (jeszcze)
 

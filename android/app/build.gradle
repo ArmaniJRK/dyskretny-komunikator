@@ -7,19 +7,31 @@ android {
     compileSdk 34
     defaultConfig {
         applicationId 'pl.armani.komunikator'
+        // API 26: PBKDF2WithHmacSHA256 i AudioAttributes; Opus
+        // przez MediaCodec wymaga API 29+ i jest sprawdzany
+        // w runtime (fallback PCM na starszych urządzeniach).
         minSdk 26
         targetSdk 34
-        versionCode 1
-        versionName '0.1'
+        versionCode 2
+        versionName '0.2'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = '17'
     }
     sourceSets {
         main {
             // Czysty rdzeń Kotlin (katalog kotlin/ w roocie repo)
             // jest współdzielony z wersją JVM: te same reguły
-            // friend+enabled, ID, sesja, myśli, kanał V2K/słuchawki.
-            // Wyłączone: Main.kt (CLI demo JVM) i XcapHttp.kt i ChatbotHttp.kt
-            // (java.net.http nie istnieje na Androidzie; aplikacja
-            // wstrzykuje własny XcapTransport).
+            // friend+enabled, ID, sesja, myśli, kanał V2K/słuchawki,
+            // zgoda nadawcy i chatbot. Wyłączone: Main.kt (CLI demo
+            // JVM) oraz XcapHttp.kt i ChatbotHttp.kt (java.net.http
+            // nie istnieje na Androidzie; aplikacja wstrzykuje
+            // własny transport UDP i backend chatbota przez
+            // HttpURLConnection w android/).
             java {
                 srcDirs += '../../kotlin/src/main/kotlin'
                 exclude '**/core/Main.kt'
@@ -29,6 +41,7 @@ android {
         }
     }
 }
-dependencies {
-    implementation 'androidx.appcompat:appcompat:1.7.0'
-}
+// Zero zależności zewnętrznych: UI to czysty android.app.Activity
+// i widżety platformy, rdzeń to czysty Kotlin. Dzięki temu APK
+// da się też zbudować ręcznie (kotlinc + aapt2 + d8), bez pobierania
+// bibliotek z sieci.

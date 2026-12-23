@@ -14,6 +14,9 @@ Dwa rodzaje zgody:
 
 1. Jawna komenda (zadzwon / mysl / powiedz / wiadomosc / odbierz /
    rozlacz / nadawanie PTT) to zgoda na TĘ JEDNĄ transmisję.
+   Jawne `rtt wlacz` to zgoda na strumień RTT tego połączenia
+   do wyłączenia (rtt wylacz / rozlacz / zgoda wylacz); token
+   wiąże strumień z tym znajomym i tym połączeniem.
    Reprezentuje ją jednorazowy token związany z rodzajem transmisji,
    odbiorcą i skrótem treści (payload): token nie pasuje do innej
    treści, innego odbiorcy ani innego rodzaju i po użyciu wygasa.

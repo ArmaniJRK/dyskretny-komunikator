@@ -1,7 +1,8 @@
 package pl.armani.komunikator.core
 
 // Sesja 1:1 ze znajomym: połączenie, wiadomości tekstowe, przepływ
-// myśli i kanał głosu odbiorcy. Odpowiednik rdzenia klasy
+// myśli, kanał głosu odbiorcy, RTT (tekst na żywo, Rtt.kt)
+// i interfejs WebRTC (WebRtc.kt). Odpowiednik rdzenia klasy
 // Communicator z communicator.py i node/src/session.js (bez sieci
 // i audio sprzętowego — transport i syntezator są interfejsami).
 //
@@ -18,7 +19,11 @@ package pl.armani.komunikator.core
 // telemetria, automatyczne odpowiedzi sygnalizacyjne) wymaga
 // osobnego świadomego włączenia kanału, domyślnie wyłączone.
 // Wyłączenie zgody czyści kolejkę myśli i nic nie wznawia się
-// po cichu. Właściciel/root jest zawsze lokalny: każdy
+// po cichu; resetuje też RTT (historia znika) i zamyka WebRTC.
+// RTT i WebRTC są domyślnie wyłączone: jawne włączenie przez
+// właściciela w zaakceptowanym połączeniu (rtt wlacz /
+// webRtc.enable()) jest zgodą na ten strumień, automatyczne
+// w tle nie istnieją. Właściciel/root jest zawsze lokalny: każdy
 // użytkownik u siebie jest „Armanim" swojego systemu, nie ma
 // globalnego administratora ani zdalnej komendy zgody.
 
@@ -46,6 +51,10 @@ data class TextMessage(
  *   wychodzą tylko po `zgoda wlacz telemetria`.
  * @param consent bramka zgody nadawcy lokalnego właściciela;
  *   domyślnie wszystkie kanały w tle wyłączone.
+ * @param webRtcBackend wstrzyknięty stos WebRTC (np. org.webrtc
+ *   w android/); bez niego WebRTC jest niedostępny z powodem.
+ * @param webRtcConfig serwery ICE tylko od użytkownika;
+ *   domyślnie żaden obcy STUN/TURN.
  */
 class Session(
     val book: AddressBook,
@@ -56,6 +65,8 @@ class Session(
     val deliveryRouter: VoiceDeliveryRouter = VoiceDeliveryRouter(),
     val telemetry: Telemetry = getTelemetry(),
     val consent: SenderConsent = SenderConsent(),
+    webRtcBackend: WebRtcBackend? = null,
+    webRtcConfig: WebRtcConfig = WebRtcConfig(),
 ) {
     init {
         // Jedna zgoda lokalnego właściciela bramkuje też telemetrię.
@@ -68,6 +79,27 @@ class Session(
     val call: CallManager = CallManager(this.peerId)
     val thoughts: ThoughtQueue = ThoughtQueue()
     val messages: MutableList<TextMessage> = mutableListOf()
+
+    /** Kanał RTT tej sesji (domyślnie wyłączony u obu stron). */
+    val rtt: RttChannel = RttChannel()
+
+    /**
+     * Transport WebRTC tej sesji: sygnalizacja transportem
+     * kontrolnym, zdalne audio kanałem odbiorcy, bramki
+     * znajomy + akceptacja + jawne włączenie właściciela.
+     * Bez wstrzykniętego backendu niedostępny z jasnym powodem.
+     */
+    val webRtc: WebRtcTransport = WebRtcTransport(
+        book = book,
+        peerId = this.peerId,
+        backend = webRtcBackend ?: NoWebRtcBackend(),
+        config = webRtcConfig,
+        consent = consent,
+        deliveryRouter = deliveryRouter,
+        signaling = { message -> transport.sendControl(message) },
+        callAccepted = { audioAllowed },
+        callIdProvider = { call.callId },
+    )
 
     /** Alias nazwy z Node (voiceRouter). */
     val voiceRouter: VoiceDeliveryRouter
@@ -114,6 +146,10 @@ class Session(
         // Książka mogła się zmienić od utworzenia sesji: reguła
         // friend+enabled obowiązuje przy każdym dzwonieniu.
         book.requireFriend(peerId)
+        // Nowe połączenie zaczyna z czystym RTT i zamkniętym
+        // WebRTC: oba włącza się jawnie dopiero po akceptacji.
+        rtt.reset()
+        webRtc.close()
         val callId = call.initiate(now)
         senderCallConsent = true
         telemetry.record("call.initiate", "ringing")
@@ -123,6 +159,10 @@ class Session(
 
     fun onInvite(callId: String): String {
         val action = call.onInvite(callId, now)
+        if (action == "ring") {
+            rtt.reset()
+            webRtc.close()
+        }
         // Automatyczna odpowiedź sygnalizacyjna (ringing/busy) to
         // transmisja wychodząca bez jawnej komendy: wychodzi tylko
         // przy włączonym kanale SIGNALING. Bez niego dzwonek działa
@@ -167,6 +207,7 @@ class Session(
         telemetry.record("call.reject", "ok")
         transport.sendControl(mapOf("type" to "reject", "callId" to callId))
         thoughts.clear("połączenie odrzucone")
+        resetRttAndWebRtc()
         return callId
     }
 
@@ -174,16 +215,25 @@ class Session(
         if (!call.onReject(callId)) return false
         senderCallConsent = false
         thoughts.clear("połączenie odrzucone przez rozmówcę")
+        resetRttAndWebRtc()
         return true
     }
 
-    /** Rozłączenie w każdej chwili; czyści kolejkę myśli. */
+    /**
+     * Rozłączenie w każdej chwili; czyści kolejkę myśli,
+     * resetuje RTT (historia tylko sesji znika) i zamyka WebRTC.
+     */
     fun endCall(): String? {
-        val callId = call.end() ?: return null
+        val callId = call.end()
+        if (callId == null) {
+            resetRttAndWebRtc()
+            return null
+        }
         senderCallConsent = false
         telemetry.record("call.end", "ended")
         transport.sendControl(mapOf("type" to "end", "callId" to callId))
         thoughts.clear("połączenie zakończone")
+        resetRttAndWebRtc()
         return callId
     }
 
@@ -192,6 +242,7 @@ class Session(
         senderCallConsent = false
         telemetry.record("call.remote_end", "ended")
         thoughts.clear("połączenie zakończone przez rozmówcę")
+        resetRttAndWebRtc()
         return true
     }
 
@@ -201,6 +252,7 @@ class Session(
         if (expiredCall) {
             senderCallConsent = false
             thoughts.clear("timeout dzwonienia")
+            resetRttAndWebRtc()
         }
         return expiredCall
     }
@@ -218,13 +270,35 @@ class Session(
      * Wyłączenie zgody na tło (CLI `zgoda wylacz [kanal]`; bez
      * kanału wszystkie). Zawsze czyści kolejkę myśli: nic z niej
      * nie wyjdzie później po cichu, także po ponownym włączeniu.
-     * Zwraca wyczyszczone myśli.
+     * Resetuje też RTT (historia sesji znika; rozmówca dostaje
+     * rtt_state enabled=false, żeby przestał wysyłać) i zamyka
+     * WebRTC. Zwraca wyczyszczone myśli.
      */
     fun disableBackgroundConsent(
         channel: BackgroundChannel? = null,
     ): List<ThoughtDelivery> {
         if (channel == null) consent.disableAll() else consent.disable(channel)
+        if (rtt.localEnabled && call.audioAllowed) {
+            // Jawna komenda zgoda wylacz właściciela: jedno
+            // powiadomienie zatrzymujące strumień rozmówcy.
+            transport.sendControl(
+                mapOf(
+                    "type" to "rtt_state",
+                    "callId" to call.callId,
+                    "enabled" to false,
+                ),
+            )
+        }
+        resetRttAndWebRtc()
         return thoughts.clear("zgoda nadawcy na tło wyłączona")
+    }
+
+    // RTT i WebRTC żyją tylko w zaakceptowanym połączeniu:
+    // koniec/odrzucenie/timeout/zgoda wylacz gaszą oba i czyszczą
+    // historię RTT. Nic nie wznawia się po cichu.
+    private fun resetRttAndWebRtc() {
+        rtt.reset()
+        webRtc.close()
     }
 
     /**
@@ -405,6 +479,220 @@ class Session(
             canConnect = canConnect,
             audioAllowed = call.audioAllowed,
         )
+    }
+
+    // -- RTT: tekst na żywo znak po znaku (Rtt.kt) --------------------
+    //
+    // Tylko w aktywnej sesji ze znajomym po akceptacji
+    // (audioAllowed), domyślnie wyłączony u obu stron. Jawne
+    // włączenie przez użytkownika (rtt wlacz) jest zgodą nadawcy
+    // na ten strumień; automatyczny RTT w tle nie istnieje.
+    // Wysyłka tylko gdy obie strony włączyły RTT. Wyłączenie
+    // przez odbiorcę albo nadawcę zatrzymuje strumień natychmiast.
+
+    /**
+     * Jawne włączenie/wyłączenie RTT przez lokalnego właściciela
+     * (CLI `rtt wlacz|wylacz`). Włączenie przed akceptacją
+     * połączenia to wyjątek i nic nie wychodzi; w połączeniu
+     * wysyła rtt_state do rozmówcy. Wyłączenie w każdej chwili:
+     * w połączeniu wysyła rtt_state enabled=false (nadawca
+     * przestaje), lokalnie czyści bieżący tekst, historię
+     * i bufory. Zwraca stan RTT po zmianie.
+     */
+    fun setRttEnabled(enabled: Boolean): RttStatus {
+        if (!enabled) {
+            val inCall = call.audioAllowed
+            rtt.setLocalEnabled(false)
+            if (inCall) {
+                // Jawna komenda rtt wylacz = zgoda na to jedno
+                // powiadomienie zatrzymujące strumień.
+                consent.require(
+                    TransmissionOrigin.EXPLICIT_COMMAND, null,
+                    "powiadomienie rtt_state",
+                )
+                transport.sendControl(
+                    mapOf(
+                        "type" to "rtt_state",
+                        "callId" to call.callId,
+                        "enabled" to false,
+                    ),
+                )
+            }
+            return rtt.status()
+        }
+        if (!call.audioAllowed) {
+            throw RttError(
+                "RTT dopiero po akceptacji połączenia przez " +
+                    "odbiorcę: włączenie przed akceptacją odrzucone, " +
+                    "nic nie wysłano.",
+            )
+        }
+        if (!book.canConnect(peerId)) {
+            throw RttError(
+                "Brak połączenia z $peerId: RTT tylko do aktywnego " +
+                    "znajomego (friend+enabled) z książki. Nic nie wysłano.",
+            )
+        }
+        if (!senderCallConsent) {
+            throw SenderConsentDenied(
+                "Brak zgody nadawcy na RTT: połączenie nie zaczęło " +
+                    "się jawną komendą właściciela (zadzwon/odbierz) " +
+                    "ani włączonym kanałem tła. Nic nie wysłano.",
+            )
+        }
+        // Jawne rtt wlacz właściciela = zgoda na ten strumień
+        // (jednorazowy permit na włączenie; wyłączenie w każdej
+        // chwili zatrzymuje strumień natychmiast).
+        consent.requirePermit(consent.issueExplicitPermit("rtt"))
+        rtt.setLocalEnabled(true)
+        transport.sendControl(
+            mapOf(
+                "type" to "rtt_state",
+                "callId" to call.callId,
+                "enabled" to true,
+            ),
+        )
+        return rtt.status()
+    }
+
+    /**
+     * Stan RTT zgłoszony przez rozmówcę (ramka rtt_state z jego
+     * transportu; sesja jest 1:1, więc nadawcą jest peer).
+     * Włączenie liczy się tylko w zaakceptowanym połączeniu ze
+     * znajomym; wyłączenie zawsze zatrzymuje strumień rozmówcy
+     * i czyści jego bieżącą linię oraz bufor kolejności.
+     */
+    fun onRttState(enabled: Boolean): RttStatus {
+        if (!enabled) {
+            rtt.setPeerEnabled(false)
+        } else if (call.audioAllowed && book.canConnect(peerId)) {
+            rtt.setPeerEnabled(true)
+        }
+        return rtt.status()
+    }
+
+    /**
+     * Tekst pisany na żywo: ramki insert w chunkach maks. 32
+     * znaki {type: "rtt", callId, seq, op: "insert", text}.
+     * Tylko gdy obie strony włączyły RTT, połączenie jest
+     * zaakceptowane, a peer to friend+enabled; inaczej wyjątek
+     * i nic nie wychodzi. Limity linii (1000) i tempa
+     * (100 znaków/s wg zegara sesji) też: nadmiar = wyjątek
+     * i nic nie wychodzi dla tego wywołania. Zwraca wysłane ramki.
+     */
+    fun sendRttText(text: String?): List<Map<String, Any?>> {
+        requireRttSendGate()
+        val frames = rtt.makeInsertFrames(text, now)
+        return frames.map { frame -> sendRttFrame(frame) }
+    }
+
+    /** Backspace na żywo: ramka {type: "rtt", callId, seq, op, count}. */
+    fun sendRttBackspace(count: Int = 1): Map<String, Any?> {
+        requireRttSendGate()
+        return sendRttFrame(rtt.makeBackspaceFrame(count))
+    }
+
+    /** Koniec linii RTT: linia ląduje w historii tylko tej sesji. */
+    fun sendRttNewline(): Map<String, Any?> {
+        requireRttSendGate()
+        return sendRttFrame(rtt.makeNewlineFrame())
+    }
+
+    /** Wyczyszczenie bieżącej linii RTT u obu stron. */
+    fun sendRttClear(): Map<String, Any?> {
+        requireRttSendGate()
+        return sendRttFrame(rtt.makeClearFrame())
+    }
+
+    /**
+     * Ramka RTT od rozmówcy: snapshot bieżącej linii i historii
+     * sesji do wyświetlenia na żywo, albo null (obcy/nie-peer,
+     * brak akceptacji, lokalny RTT wyłączony, rozmówca nie
+     * włączył RTT, zły callId/format, duplikat, ramka czeka
+     * w buforze kolejności na brakującą).
+     */
+    fun receiveRttFrame(
+        senderSelector: String,
+        frame: Map<String, Any?>,
+    ): RttSnapshot? {
+        if (!call.audioAllowed || !rtt.localEnabled || !rtt.peerEnabled) {
+            return null
+        }
+        val sender: User? = try {
+            book.resolveUser(senderSelector)
+        } catch (error: Exception) {
+            null // nieprawidłowy adres/numer = obcy
+        }
+        if (sender == null || sender.id != peerId || !sender.canConnect) {
+            return null
+        }
+        if (frame["type"] != "rtt" || frame["callId"] != call.callId) {
+            return null
+        }
+        val parsed = RttFrame.fromMap(frame) ?: return null
+        val snapshot = rtt.applyFrame(parsed) ?: return null
+        telemetry.record(
+            "rtt.frame",
+            "delivered",
+            mapOf(
+                "direction" to "in",
+                "length_bucket" to lengthBucket(codePointLength(parsed.text)),
+            ),
+        )
+        return snapshot
+    }
+
+    /** Stan RTT sesji (obie strony, linie na żywo, historia sesji). */
+    fun rttStatus(): RttStatus = rtt.status()
+
+    private fun requireRttSendGate() {
+        if (!call.audioAllowed) {
+            throw RttError(
+                "RTT dopiero po akceptacji połączenia przez " +
+                    "odbiorcę: nic nie wysłano.",
+            )
+        }
+        if (!book.canConnect(peerId)) {
+            throw RttError(
+                "Brak połączenia z $peerId: RTT tylko do aktywnego " +
+                    "znajomego (friend+enabled) z książki. Nic nie wysłano.",
+            )
+        }
+        if (!senderCallConsent) {
+            throw SenderConsentDenied(
+                "Brak zgody nadawcy na RTT: połączenie nie zaczęło " +
+                    "się jawną komendą właściciela (zadzwon/odbierz) " +
+                    "ani włączonym kanałem tła. Nic nie wysłano.",
+            )
+        }
+        if (!rtt.localEnabled) {
+            throw RttError(
+                "RTT wyłączony lokalnie (domyślnie): jawne rtt wlacz " +
+                    "właściciela jest zgodą na ten strumień. Nic nie wysłano.",
+            )
+        }
+        if (!rtt.peerEnabled) {
+            throw RttError(
+                "Rozmówca nie włączył RTT (albo wyłączył): strumień " +
+                    "wymaga włączenia u obu stron. Nic nie wysłano.",
+            )
+        }
+    }
+
+    private fun sendRttFrame(frame: RttFrame): Map<String, Any?> {
+        val message = frame.toMap(call.callId)
+        transport.sendControl(message)
+        // Telemetria RTT: tylko kierunek i przedział długości,
+        // nigdy treść, nazwa ani ID.
+        telemetry.record(
+            "rtt.frame",
+            "sent",
+            mapOf(
+                "direction" to "out",
+                "length_bucket" to lengthBucket(codePointLength(frame.text)),
+            ),
+        )
+        return message
     }
 
     private fun flushThoughts(): List<ThoughtDelivery> =

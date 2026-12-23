@@ -11,6 +11,7 @@ kotlinc src/main/kotlin/pl/armani/komunikator/core/AddressBook.kt \
     src/main/kotlin/pl/armani/komunikator/core/ChatbotHttp.kt \
     src/main/kotlin/pl/armani/komunikator/core/Commands.kt \
     src/main/kotlin/pl/armani/komunikator/core/NetworkId.kt \
+    src/main/kotlin/pl/armani/komunikator/core/Rtt.kt \
     src/main/kotlin/pl/armani/komunikator/core/SenderConsent.kt \
     src/main/kotlin/pl/armani/komunikator/core/Session.kt \
     src/main/kotlin/pl/armani/komunikator/core/Telemetry.kt \
@@ -18,6 +19,7 @@ kotlinc src/main/kotlin/pl/armani/komunikator/core/AddressBook.kt \
     src/main/kotlin/pl/armani/komunikator/core/Transport.kt \
     src/main/kotlin/pl/armani/komunikator/core/Voice.kt \
     src/main/kotlin/pl/armani/komunikator/core/VoiceDelivery.kt \
+    src/main/kotlin/pl/armani/komunikator/core/WebRtc.kt \
     src/main/kotlin/pl/armani/komunikator/core/Xcap.kt \
     src/main/kotlin/pl/armani/komunikator/core/XcapHttp.kt \
     test/CoreTest.kt \

@@ -64,6 +64,8 @@ export const KNOWN_EVENTS = Object.freeze([
   'thought.expired', 'thought.cleared',
   'voice.synthesis', 'voice.channel', 'voice.delivery',
   'message.text',
+  // RTT (rtt.js): tylko direction i length_bucket, bez treści.
+  'rtt.frame',
 ]);
 const KNOWN_EVENT_SET = new Set(KNOWN_EVENTS);
 

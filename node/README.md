@@ -30,7 +30,8 @@ jako lokalny właściciel oraz Bakita/Ewa/Jan) i komendy:
 `kanal sluchawki|v2k`, `kanal wycisz|wlacz`, `zgoda`,
 `zgoda wlacz [rodzaj]`, `zgoda wylacz [rodzaj]`,
 `chatbot wlacz|wylacz|status`, `chatbot <tekst>`,
-`wiadomosc do chatbota <tekst>`, `koniec`.
+`wiadomosc do chatbota <tekst>`, `rtt wlacz|wylacz|status`,
+`rtt <tekst>`, `koniec`.
 Kilka komend w argumentach rozdziel średnikiem. Sieć rusza
 tylko chatbot po świadomym włączeniu i pytaniu użytkownika
 (sekcja Chatbot); reszta demo działa offline.
@@ -178,6 +179,13 @@ podstawowym adresem sieciowym (`isPrimaryNetworkId`).
   DeepSeek (API zgodne z OpenAI, klucz tylko z `DEEPSEEK_API_KEY`,
   model `deepseek-chat`, endpoint konfigurowalny), lokalna
   Ollama albo fake do testów — szczegóły w sekcji Chatbot.
+- RTT (`src/rtt.js` + API sesji): tekst na żywo znak po znaku
+  tylko w zaakceptowanym połączeniu ze znajomym, domyślnie
+  wyłączony u obu stron — szczegóły w sekcji RTT.
+- WebRTC (`src/webrtc.js`): interfejs i reguły z wstrzykiwanym
+  backendem (Node nie ma wbudowanego `RTCPeerConnection`),
+  STUN/TURN tylko z konfiguracji użytkownika, fake backend do
+  testów — szczegóły w sekcji WebRTC.
 - Testy (`test/core.test.js`, `node:test` + `node:assert`):
   obcy odrzucony, brak audio przed akceptacją, myśl po akceptacji
   dostarczana, kanał V2K wyłączony blokuje, pusty tekst myśli
@@ -199,7 +207,18 @@ podstawowym adresem sieciowym (`isPrimaryNetworkId`).
   właściciel, odpowiedź oznaczona głosem systemowym, bez klucza
   niedostępny, zgoda blokuje bez tokenu/innej treści, historia
   czyszczona przy wyłączeniu, za długi tekst, kształt żądań
-  DeepSeek/Ollama i klucz poza statusem, parser komend i CLI demo.
+  DeepSeek/Ollama i klucz poza statusem, parser komend i CLI demo. Testy RTT
+  (`test/rtt.test.js`): znaki na żywo przed końcem wiadomości,
+  blokada przed akceptacją i bez włączenia u obu stron, obcy
+  odrzucony, wyłączenie przez odbiorcę i nadawcę, duplikaty
+  i kolejność z przeskokiem przy luce, czyszczenie po
+  rozłączeniu/odrzuceniu/timeout/zgoda wylacz, limity chunka,
+  tempa, linii i historii, telemetria bez treści, parser
+  komendy rtt. Testy WebRTC (`test/webrtc.test.js`): brak
+  domyślnych serwerów STUN/TURN, niedostępny bez backendu,
+  blokada przed akceptacją/dla obcego/bez zgody, offer/answer/ice
+  przez fałszywy backend, zamknięcie przy zgoda wylacz, kanał
+  odbiorcy i wstrzyknięty kanał sygnalizacji.
 
 ## XCAP (RFC 4825)
 
@@ -336,6 +355,105 @@ Ograniczenie: prawdziwe API DeepSeek i prawdziwy serwer Ollama
 nieprzetestowane (brak klucza/serwera w tym środowisku); testy
 używają fake backendu i atrap fetch, bez sieci.
 
+## RTT (Real-Time Text, tekst na żywo)
+
+Tekst na żywo znak po znaku w `src/rtt.js` (kanał `RttChannel`,
+odpowiednik `rtt.py`) i API sesji w `src/session.js`, jak opcja
+połączeń RTT w telefonie: podczas zaakceptowanego połączenia ze
+znajomym znaki pojawiają się u odbiorcy w trakcie pisania, nie
+dopiero po wysłaniu całej wiadomości. Uczciwie: to własna
+implementacja wzorowana na RFC 4103 (RTP payload for text
+conversation) w protokole komunikatora (ramki kontrolne sesji),
+nie zgodność z operatorem komórkowym ani z systemowym RTT
+telefonu. Chatbot RTT nie dotyczy: bot odpowiada całościowo
+i zawsze jest oznaczony jako bot, nie człowiek.
+
+Reguły: tylko aktywna sesja ze znajomym po akceptacji
+(`audioAllowed`), domyślnie wyłączony u obu stron
+(`localEnabled`/`peerEnabled`), jawne włączenie przez
+użytkownika (`rtt wlacz`, `session.setRttEnabled(true)`) jest
+zgodą nadawcy na ten strumień (token bramki zgody), automatyczny
+RTT w tle nie istnieje. Włączenie przed akceptacją zgłasza
+Error i nic nie wychodzi; w połączeniu idzie ramka
+`{type: 'rtt_state', callId, enabled}`. Wysyłka tylko gdy obie
+strony włączyły RTT, połączenie zaakceptowane i peer
+friend+enabled. Odbiorca i nadawca wyłączają w każdej chwili
+(`rtt wylacz` wysyła `rtt_state` z `enabled: false`, nadawca
+przestaje); wyłączenie zatrzymuje strumień natychmiast i czyści
+bieżący tekst, historię i bufory lokalnie. Historia żyje tylko
+w sesji: rozłączenie, odrzucenie, timeout dzwonienia i
+`zgoda wylacz` resetują RTT bez cichego wznowienia, a nowe
+połączenie zaczyna z czystym kanałem i numeracją od 0.
+Telemetria zdarzenia `rtt.frame` widzi tylko `direction`
+i `length_bucket`, nigdy treści.
+
+Ramki `{type: 'rtt', callId, seq, op, text?/count?}`, `seq` od
+0, operacje `insert`/`backspace`/`newline`/`clear`. API sesji:
+`setRttEnabled(enabled)`, `onRttState(enabled)`,
+`sendRttText(text)` (chunki maks. 32 znaki),
+`sendRttBackspace(count)`, `sendRttNewline()`, `sendRttClear()`,
+`receiveRttFrame(senderSelector, frame)` (snapshot
+`{current, history}` albo `null` dla obcego, braku akceptacji,
+wyłączonego RTT u siebie, duplikatu i ramki czekającej na
+brakującą — nic się wtedy nie zmienia), `rttStatus()`. Odbiór
+odtwarza kolejność buforem: ramka z przyszłości czeka, duplikaty
+są odrzucane, luka większa niż 32 ramki przeskakuje do
+najstarszej z bufora. Limity: bieżąca linia maks. 1000 znaków,
+historia maks. 100 linii, tempo wysyłki maks. 100 znaków/s wg
+zegara sesji (`setNow`); nadmiar zgłasza Error i nic nie
+wychodzi dla tego wywołania.
+
+CLI: `rtt wlacz|wylacz|status`, `rtt <tekst>` (na żywo
++ newline), samo `rtt` to status. W demo CLI włączenie symuluje
+też włączenie u rozmówcy (jak `odbierz` symuluje akceptację)
+i jest tak oznaczone w logu; prawdziwy rozmówca włącza RTT
+u siebie własną komendą.
+
+## WebRTC (interfejs, wstrzykiwany backend)
+
+`src/webrtc.js` (`WebRtcTransport`), odpowiednik reguł
+`webrtc_transport.py` (tam opcjonalny aiortc). Uczciwie: Node
+nie ma wbudowanego `RTCPeerConnection` (to API przeglądarki),
+więc moduł nie udaje kompletnego WebRTC i nie ma zależności —
+backend jest wstrzykiwany przez użytkownika: przeglądarkowy
+`RTCPeerConnection` (`rtcBackendFromGlobal()`, w Node zwraca
+`null`) albo pakiet użytkownika jako fabryka
+`(config) => peerConnection` o kształcie `RTCPeerConnection`
+(`createOffer`/`createAnswer`/`setLocalDescription`/
+`setRemoteDescription`/`addIceCandidate`/`close`,
+`onicecandidate`). Do testów jest `FakeRtcBackend`
+z deterministycznym SDP oznaczonym jako fake, bez sieci.
+Bez wstrzykniętego backendu WebRTC jest niedostępny i nic
+nie wychodzi.
+
+Konfiguracja STUN/TURN tylko od użytkownika: argument
+`iceServers` albo zmienna środowiskowa
+`COMMUNICATOR_WEBRTC_ICE_SERVERS` (lista JSON albo adresy
+rozdzielone przecinkami). Żaden obcy serwer nie jest domyślny:
+bez konfiguracji lista jest pusta, błędny wpis zgłasza błąd
+zamiast cichego zastąpienia cudzym serwerem, a status nigdy
+nie pokazuje credential TURN.
+
+Reguły jak przy głosie, myślach i RTT: sygnalizacja SDP/ICE
+(`webrtc_offer`/`webrtc_answer`/`webrtc_ice` z `callId`) tylko
+do znajomego z książki (friend+enabled) i tylko po akceptacji
+połączenia, przez wstrzyknięty kanał sesji (opcja `signaling`
+albo transport sesji). Domyślnie wyłączony; jawne `enable()`
+lokalnego właściciela w zaakceptowanym połączeniu jest zgodą
+nadawcy na ten strumień, `start()` i odpowiedź na offer niosą
+jednorazowy token bramki zgody, automatyczny WebRTC w tle nie
+istnieje. `zgoda wylacz` zamyka połączenie i gasi włączenie
+bez cichego wznowienia; `close()`/`disable()` działają
+w każdej chwili. Sygnalizacja od obcego, przed akceptacją,
+bez włączenia u siebie albo z nieprawidłowym SDP/ICE jest
+odrzucana (`null`, nic się nie zmienia). Zdalne audio
+dostarcza kanał odbiorcy sesji (`receiveRemoteAudio`: słuchawki/
+V2K, wyciszenie odbiorcy blokuje bez cichego fallbacku).
+Chatbot WebRTC nie dotyczy: bot nie jest człowiekiem ani
+znajomym i nie ma sesji połączenia. Ograniczenie: prawdziwy
+backend (przeglądarka/pakiet) i prawdziwa sieć ICE/TURN
+nieprzetestowane; testy używają fałszywego backendu.
+
 ## Tabela Py2node
 
 | Python | Node |
@@ -362,7 +480,9 @@ używają fake backendu i atrap fetch, bez sieci.
 | `communicator.py: parse_thought_command` | `src/commands.js: parseCommand` |
 | `communicator.py: command_help_text` | `src/commands.js: helpText` |
 | bramka zgody nadawcy 2026-12-23 | `src/sender-consent.js: SenderConsent` |
-| — (nowy moduł Node, brak odpowiednika w Pythonie) | `src/chatbot.js: Chatbot` (bot DeepSeek/Ollama) |
+| `chatbot.py: Chatbot` | `src/chatbot.js: Chatbot` (bot DeepSeek/Ollama) |
+| `rtt.py: RttChannel` + API sesji | `src/rtt.js: RttChannel`, `src/session.js` (RTT na żywo) |
+| `webrtc_transport.py` (opcjonalny aiortc) | `src/webrtc.js: WebRtcTransport` (interfejs + wstrzykiwany backend; Node nie ma silnika RTCPeerConnection, fake do testów) |
 
 ## Tabela Rust2node
 
@@ -377,8 +497,8 @@ używają fake backendu i atrap fetch, bez sieci.
 | `voice_delivery.rs` | `voice-delivery.js` |
 | `transport.rs` | `transport.js` |
 | `commands.rs` | `commands.js` (+ dodaj adres/telefon, id telefon, zgoda) |
-| — (nowy moduł Node) | `sender-consent.js` (bramka zgody nadawcy) |
-| — (nowy moduł Node) | `chatbot.js` (oznaczony bot DeepSeek/Ollama) |
+| `sender_consent.rs: SenderConsentGate` | `sender-consent.js` (bramka zgody nadawcy) |
+| `chatbot.rs: Chatbot` (interfejs + fake) | `chatbot.js` (oznaczony bot DeepSeek/Ollama) |
 | `main.rs` | `main.js` (argumenty albo REPL) |
 | `lib.rs` | `index.js` |
 | `tests/core.rs` | `test/core.test.js` |
@@ -406,7 +526,9 @@ więcej (kryptografia sieciowa, GUI, ASR, Fish/Piper, Przypał).
 | `telemetry.js: Telemetry`, biała lista | `telemetry.py: Telemetry`, biała lista |
 | `commands.js: parseCommand/helpText` | `communicator.py: parse_thought_command/command_help_text` |
 | `sender-consent.js: SenderConsent` | bramka zgody nadawcy (odpowiednik w Pythonie) |
-| `chatbot.js: Chatbot`, backendy DeepSeek/Ollama/fake | — (nowy moduł Node; brak odpowiednika w Pythonie, do przeportowania) |
+| `chatbot.js: Chatbot`, backendy DeepSeek/Ollama/fake | `chatbot.py: Chatbot`, backendy DeepSeek/OpenAI/Ollama |
+| `rtt.js: RttChannel` + API sesji RTT | `rtt.py: RttChannel` + API sesji |
+| `webrtc.js: WebRtcTransport`, fake backend | `webrtc_transport.py` (aiortc opcjonalny; w Node silnik wstrzykiwany) |
 | `transport.js: InMemoryTransport` | transport w pamięci do testów w Pythonie |
 | `test/*.test.js` | `tests/test_*.py` |
 
@@ -426,7 +548,7 @@ więcej (kryptografia sieciowa, GUI, ASR, Fish/Piper, Przypał).
 | `transport.js` | `transport.rs` |
 | `commands.js` | `commands.rs` |
 | `sender-consent.js: SenderConsent` | bramka zgody nadawcy (odpowiednik w Rust) |
-| `chatbot.js: Chatbot`, backendy DeepSeek/Ollama/fake | — (nowy moduł Node; brak odpowiednika w Rust, do przeportowania) |
+| `chatbot.js: Chatbot`, backendy DeepSeek/Ollama/fake | `chatbot.rs: Chatbot` (interfejs + fake; HTTP/TLS bez crates) |
 | `main.js` | `main.rs` |
 | `index.js` | `lib.rs` |
 | `test/core.test.js`, `test/parity.test.js` | `tests/core.rs`, `tests/parity.rs` |
@@ -452,7 +574,7 @@ wstrzykiwanym, książka toMap/fromMap zamiast toJSON/fromJSON):
 | `telemetry.js` | `Telemetry.kt` |
 | `transport.js` / `commands.js` / `main.js` | `Transport.kt` / `Commands.kt` / `Main.kt` |
 | `sender-consent.js: SenderConsent` | bramka zgody nadawcy (odpowiednik w Kotlinie) |
-| `chatbot.js: Chatbot`, backendy DeepSeek/Ollama/fake | — (nowy moduł Node; brak odpowiednika w Kotlinie, do przeportowania) |
+| `chatbot.js: Chatbot`, backendy DeepSeek/Ollama/fake | `Chatbot.kt` + `ChatbotHttp.kt` (DeepSeek/Ollama, JVM) |
 | `test/core.test.js`, `test/parity.test.js` | `test/CoreTest.kt` |
 
 ## Nieprzeportowane (jeszcze)
@@ -485,7 +607,7 @@ wstrzykiwanym, książka toMap/fromMap zamiast toJSON/fromJSON):
 
 ## Co przetestowano
 
-- Tutaj, w tym środowisku (Node v24): `node --test` — 74 testy,
+- Tutaj, w tym środowisku (Node v24): `node --test` — 92 testy,
   wszystkie przechodzą; `node src/main.js ksiazka`, scenariusz
   `mysl ...; odbierz; kanal v2k; kanal wycisz; rozlacz`,
   `zgoda; mysl czesc; zgoda wylacz; odbierz; rozlacz`
@@ -493,14 +615,20 @@ wstrzykiwanym, książka toMap/fromMap zamiast toJSON/fromJSON):
   `zgoda wlacz telemetria; wiadomosc cześć; zgoda wylacz telemetria`,
   `zadzwon do +48 600 100 200`, odmowa dla kontaktu (`ewa`),
   chatbot na fake backendzie (`chatbot status; chatbot wlacz;
-  chatbot cześć; wiadomosc do chatbota hej; chatbot wylacz`)
+  chatbot cześć; wiadomosc do chatbota hej; chatbot wylacz`),
+  RTT w demo (`zadzwon do bakita; odbierz; rtt wlacz;
+  rtt czesc na zywo; rtt status; rtt wylacz; rozlacz`)
   i REPL ze stdin.
 - Nie przetestowano: G54/Termux (instalacja `pkg install nodejs`
   i uruchomienie na telefonie), inne wersje Node (deklarowane
   >= 18), prawdziwe audio, prawdziwy serwer IMS/XCAP (tylko
   transport pamięciowy i atrapa fetch), prawdziwe API DeepSeek
   (brak klucza) ani prawdziwy serwer Ollama (tylko fake backend
-  i atrapy fetch, bez sieci).
+  i atrapy fetch, bez sieci), RTT z operatorem/systemowym RTT
+  telefonu (własna implementacja wzorowana na RFC 4103, tylko
+  transport w pamięci), prawdziwy backend WebRTC (przeglądarka/
+  pakiet użytkownika) ani sieć ICE/STUN/TURN (tylko fałszywy
+  backend).
 
 To nie jest kompletny port 1:1 całego Pythona — to rdzeń
 z tymi samymi regułami bezpieczeństwa, gotowy do rozbudowy.
