@@ -328,7 +328,7 @@ class MainActivity : Activity() {
         selfIdField.setText(book.selfUser.id)
         selfNameField.setText(book.selfUser.displayName)
         selfNetworkField.setText(IdTypes.stripPrefix(book.selfUser.networkId))
-        IdTypes.select(selfIdTypeSpinner, IdTypes.fromStored(book.selfUser.networkId))
+        IdTypes.select(selfIdTypeSpinner, IdTypes.fromStored(book.selfUser.networkId).name)
         listenPortField.setText(settings.listenPort.toString())
         root.addView(selfIdField)
         root.addView(selfNameField)
@@ -1763,7 +1763,7 @@ class MainActivity : Activity() {
     private fun showMyQr() {
         val secret = try { selfPassphraseField?.text.toString() } catch (e: Exception) { "" }
         val useSecret = if (secret.length >= 12) secret else generatePairSecret()
-        val payload = buildPairQrPayload(book.selfUser.id, book.selfUser.displayName, book.selfUser.networkId, settings.listenPort.toString(), useSecret, IdTypes.fromStored(book.selfUser.networkId))
+        val payload = buildPairQrPayload(book.selfUser.id, book.selfUser.displayName, book.selfUser.networkId, settings.listenPort.toString(), useSecret, IdTypes.fromStored(book.selfUser.networkId).name)
         val img = ImageView(this).apply { setImageBitmap(qrBitmap(payload, 640)); setPadding(32,32,32,32) }
         AlertDialog.Builder(this).setTitle("Moj QR parowania").setView(img).setPositiveButton("ZAMKNIJ", null).show()
     }
