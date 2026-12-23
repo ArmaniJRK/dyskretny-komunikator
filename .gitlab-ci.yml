@@ -9,6 +9,13 @@ testy:
     - python -m unittest discover -s tests -v
     - cd przypal && python -m unittest discover -s tests -v
 
+testy-node:
+  stage: test
+  image: node:20
+  script:
+    # Rdzen Node.js: zero zaleznosci, testy wbudowanym runnerem.
+    - cd node && node --test
+
 testy-rust:
   stage: test
   image: rust:1.75

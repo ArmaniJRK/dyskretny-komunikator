@@ -31,10 +31,24 @@ Tor audio:
     UDP -> kontrola książki adresowej -> AES-256-GCM -> jitter buffer
         -> słuchawka
 
+REGUŁA ID UŻYTKOWNIKA:
+    Podstawowe ID użytkownika to adres sieciowy (MAC/IP/pager itd.),
+    jak pager bez numeru telefonu: np. pager:1234567 (CAP code
+    pagera, 1-7 cyfr). Numer telefonu jest tylko opcjonalnym
+    alternatywnym ID (pole phone, format E.164): nigdy nie jest
+    wymagany i nigdy nie zastępuje adresu sieciowego. Stary wpis
+    network_id typu phone:/msisdn: jest przy wczytaniu przenoszony
+    do pola phone, a network_id czyszczony. Sam numer telefonu
+    obcego nie daje połączenia: działa tylko wyszukanie w książce
+    właściciela i tylko dla friend+enabled.
+
 Sterowanie w terminalu (litera albo krótka komenda-alias + Enter):
     ksiazka           wejdź do książki adresowej (przed połączeniem)
     w książce: polacz <id> | dodaj <id> | usun <id> |
-               dodaj adres <id> <ID: MAC/IP/phone:/imsi:/iccid:/imei:/msisdn:> | wyjdz
+               dodaj adres <id> <ID: MAC/IP/pager:/imsi:/iccid:/imei:> |
+               dodaj telefon <id> <numer> | usun telefon <id> | wyjdz
+    id telefon <numer>  własny numer jako alternatywne ID (zawsze;
+                        "id telefon usun" czyści)
     a / odbierz       akceptuj połączenie przychodzące
     r / odrzuć        odrzuć połączenie przychodzące
     e / rozlacz       zakończ połączenie (działa w każdym stanie)
@@ -296,12 +310,27 @@ def command_help_text() -> str:
     lines.append("                            wiadomosc do <znajomy> <tekst>)")
     lines.append("  nagraj probke glosu       jednorazowe nagranie "
                  "domyślnego głosu (bez możliwości zmiany)")
+    lines.append("  id telefon <numer>        własny numer telefonu jako "
+                 "opcjonalne alternatywne ID")
+    lines.append("                            (podstawowe ID to adres "
+                 "sieciowy, np. MAC/pager:1234567;")
+    lines.append("                            id telefon usun = wyczyść "
+                 "własny numer)")
     lines.append("  ksiazka                   wejdź do książki adresowej "
                  "(przed połączeniem)")
     lines.append("  w książce: polacz <id> | dodaj <id> [nazwa] [znajomy] |")
-    lines.append("             usun <id> | dodaj adres <id> <ID: MAC/IP/phone:/imsi:/iccid:/imei:/msisdn:> | wyjdz")
+    lines.append("             usun <id> | dodaj adres <id> <ID: MAC/IP/pager:/flex:/aprs:/meshtastic:/lora:/bluetooth:/...> | wyjdz")
+    lines.append("             dodaj telefon <id> <numer>  numer kontaktu "
+                 "jako alternatywne ID")
+    lines.append("             usun telefon <id>           wyczyść numer "
+                 "kontaktu")
     lines.append("             oznacz <id> [dystans_m]  flaga psów Przypała")
     lines.append("             odznacz <id>             zdejmij flagę psów")
+    primary_types = ", ".join(
+        info.type for info in ID_TYPE_CATALOG if info.primary)
+    lines.append("  typy podstawowego ID (adres sieciowy): "
+                 + primary_types)
+    lines.append("  pełny katalog z przykładami: --list-id-types")
     return "\n".join(lines)
 
 
@@ -359,6 +388,18 @@ def parse_thought_command(text: str, users=()) -> ParsedCommand | None:
             return ParsedCommand("voice_channel", argument="unmute")
         return ParsedCommand("voice_channel", argument=choice)
 
+    if normalized[:2] == ["id", "telefon"]:
+        # Własny numer jako opcjonalne alternatywne ID; dostępne
+        # zawsze, także poza książką. "id telefon usun" czyści.
+        rest = tokens[2:]
+        if not rest:
+            return None
+        if len(rest) == 1 and normalize_command(rest[0]) in (
+                "usun", "clear", "brak"):
+            return ParsedCommand("set_self_phone", text=None)
+        return ParsedCommand("set_self_phone",
+                             text=" ".join(rest))
+
     if normalized[0] in ("wiadomosc", "napisz", "sms"):
         rest = tokens[1:]
         rest_norm = normalized[1:]
@@ -390,6 +431,18 @@ def parse_thought_command(text: str, users=()) -> ParsedCommand | None:
         return ParsedCommand("book")
     if book_norm[0] == "wyjdz":
         return ParsedCommand("exit_book")
+    if book_norm[:2] == ["dodaj", "telefon"]:
+        # Numer kontaktu jako alternatywne ID (nie adres sieciowy).
+        if len(book_tokens) < 4:
+            return None
+        return ParsedCommand("set_phone",
+                             target_id=book_tokens[2].lower(),
+                             text=" ".join(book_tokens[3:]))
+    if book_norm[:2] == ["usun", "telefon"]:
+        if len(book_tokens) != 3:
+            return None
+        return ParsedCommand("remove_phone",
+                             target_id=book_tokens[2].lower())
     if book_norm[:2] == ["dodaj", "adres"] \
             or book_norm[0] == "addusernetworkid":
         rest = book_tokens[2:] if book_norm[:2] == ["dodaj", "adres"] \
@@ -473,15 +526,18 @@ class BookMode:
 
     Przed połączeniem wypowiadana jest komenda "ksiazka". Dopiero po
     wejściu do książki dostępne są komendy: "polacz" (połączenie),
-    "dodaj" (add_user), "usun" (remove_user) i "dodaj adres"
-    (add_USER_network_id). Wyjście z książki komendą "wyjdz".
-    Komendy rozmowy (odbierz, odrzuć, rozlacz, powiedz, dnd, koniec)
+    "dodaj" (add_user), "usun" (remove_user), "dodaj adres"
+    (add_USER_network_id), "dodaj telefon" i "usun telefon"
+    (numer kontaktu jako alternatywne ID). Wyjście z książki
+    komendą "wyjdz". Komendy rozmowy (odbierz, odrzuć, rozlacz,
+    powiedz, dnd, koniec) oraz "id telefon" (własny numer)
     działają zawsze, także poza książką.
     """
 
     in_book: bool = False
     BOOK_COMMANDS = frozenset(
         {"c", "add_user", "remove_user", "add_network_id",
+         "set_phone", "remove_phone",
          "set_dog_flag", "clear_dog_flag"})
 
     def enter(self) -> None:
@@ -495,7 +551,8 @@ class BookMode:
         if command in self.BOOK_COMMANDS and not self.in_book:
             return ("Najpierw wypowiedz komendę ksiazka. Dopiero w "
                     "książce dostępne są: polacz, dodaj, usun, "
-                    "dodaj adres, oznacz, odznacz. Wyjście: wyjdz.")
+                    "dodaj adres, dodaj telefon, usun telefon, "
+                    "oznacz, odznacz. Wyjście: wyjdz.")
         return None
 
 
@@ -507,7 +564,14 @@ _MAC_RE = re.compile(r"^(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$")
 
 
 NETWORK_ID_TYPES = ("mac", "ip", "phone", "imsi", "iccid", "imei",
-                    "msisdn",
+                    "msisdn", "pager", "capcode",
+                    # pagery / radio amatorskie / mesh / krótkiego
+                    # zasięgu: podstawowe ID na równi z MAC
+                    "flex", "twotone", "aprs", "meshtastic",
+                    "lora", "deveui", "bluetooth", "ble",
+                    "zigbee", "thread", "nfc", "rfid",
+                    # adres użytkownika XCAP (xcap.py, RFC 4825)
+                    "xcap",
                     # telefonia satelitarna (sat_telephony.py)
                     "satphone", "iridium", "globalstar", "inmarsat",
                     "thuraya", "isn", "esn", "meid",
@@ -518,6 +582,137 @@ NETWORK_ID_TYPES = ("mac", "ip", "phone", "imsi", "iccid", "imei",
                     # urządzenia IoT właściciela (iot_catalog.py)
                     "mqtt", "coap", "rtsp", "onvif", "modbus",
                     "bacnet", "upnp", "telnet")
+
+
+@dataclass(frozen=True)
+class NetworkIdTypeInfo:
+    """Wpis katalogu typów ID użytkownika."""
+
+    type: str                      # kanoniczny typ, np. "pager"
+    description: str               # opis po polsku
+    example: str                   # przykład w postaci kanonicznej
+    primary: bool = True           # False tylko dla telefonu
+    aliases: tuple[str, ...] = ()  # aliasy wejściowe, np. capcode
+
+
+# Katalog typów ID: podstawowe ID to adres sieciowy na równi z MAC
+# (pager/flex/twotone/aprs/meshtastic/lora/bluetooth/zigbee/
+# thread/nfc/rfid, radio, satelitarne, IoT właściciela). Numer
+# telefonu (phone/msisdn) jest tylko opcjonalnym alternatywnym ID.
+# Formaty kanoniczne są wspólne dla Pythona, Node i Rusta i mieszczą
+# się w limicie nagłówka pakietu (45 bajtów). Katalog zasila pomoc
+# CLI (--list-id-types) i listę typów w command_help_text.
+ID_TYPE_CATALOG: tuple[NetworkIdTypeInfo, ...] = (
+    NetworkIdTypeInfo("mac", "adres MAC chipa",
+                      "AA:BB:CC:DD:EE:FF"),
+    NetworkIdTypeInfo("ip", "stały adres IP", "192.168.1.50"),
+    NetworkIdTypeInfo("pager",
+                      "CAP code/RIC pagera POCSAG, 1-7 cyfr, "
+                      "zera wiodące zachowane",
+                      "pager:1234567", aliases=("capcode",)),
+    NetworkIdTypeInfo("flex", "adres pagera FLEX, 7-10 cyfr",
+                      "flex:1234567"),
+    NetworkIdTypeInfo("twotone",
+                      "sekwencja two-tone Quick Call II, "
+                      "częstotliwości 250-3500 Hz",
+                      "twotone:871-1050"),
+    NetworkIdTypeInfo("aprs",
+                      "znak wywoławczy APRS z opcjonalnym SSID 0-15",
+                      "aprs:SP3ABC-9"),
+    NetworkIdTypeInfo("meshtastic", "node ID Meshtastic, 8 hex",
+                      "meshtastic:!a1b2c3d4"),
+    NetworkIdTypeInfo("lora", "DevEUI LoRaWAN, 16 hex",
+                      "lora:0011223344556677",
+                      aliases=("deveui",)),
+    NetworkIdTypeInfo("bluetooth", "adres MAC Bluetooth/BLE",
+                      "bluetooth:AA:BB:CC:DD:EE:FF",
+                      aliases=("ble",)),
+    NetworkIdTypeInfo("zigbee", "EUI-64 Zigbee, 16 hex",
+                      "zigbee:00124B0001ABCDEF"),
+    NetworkIdTypeInfo("thread", "EUI-64 Thread, 16 hex",
+                      "thread:00124B0001ABCDEF"),
+    NetworkIdTypeInfo("nfc", "UID NFC, 4/7/10 bajtów (8/14/20 hex)",
+                      "nfc:04A1B2C3D4E5F6"),
+    NetworkIdTypeInfo("rfid",
+                      "EPC RFID, 96 bitów (24 hex; też 16 i 32 hex)",
+                      "rfid:3014257BF7194E4000000001"),
+    NetworkIdTypeInfo("imsi", "IMSI karty SIM, 14-15 cyfr",
+                      "imsi:260010123456789"),
+    NetworkIdTypeInfo("iccid", "ICCID karty SIM, 19-20 cyfr, Luhn",
+                      "iccid:8948001234567890120"),
+    NetworkIdTypeInfo("imei", "IMEI urządzenia, 15 cyfr, Luhn",
+                      "imei:356938035643809"),
+    NetworkIdTypeInfo("satphone", "numer telefonu satelitarnego",
+                      "satphone:+881612345678"),
+    NetworkIdTypeInfo("iridium", "numer Iridium",
+                      "iridium:+881612345678"),
+    NetworkIdTypeInfo("globalstar", "numer Globalstar",
+                      "globalstar:+881812345678"),
+    NetworkIdTypeInfo("inmarsat", "numer Inmarsat",
+                      "inmarsat:+870123456789"),
+    NetworkIdTypeInfo("thuraya", "numer Thuraya",
+                      "thuraya:+882161234567"),
+    NetworkIdTypeInfo("isn", "Inmarsat Serial Number",
+                      "isn:123456789"),
+    NetworkIdTypeInfo("esn", "ESN terminala satelitarnego, hex",
+                      "esn:A1B2C3D4"),
+    NetworkIdTypeInfo("meid", "MEID terminala satelitarnego, hex",
+                      "meid:A1000012345678"),
+    NetworkIdTypeInfo("sip", "adres SIP/PBX",
+                      "sip:armani@pbx.local"),
+    NetworkIdTypeInfo("xcap",
+                      "adres użytkownika XCAP (RFC 4825)",
+                      "xcap:armani@example.org"),
+    NetworkIdTypeInfo("p25", "P25 Unit ID", "p25:1234567"),
+    NetworkIdTypeInfo("mdc1200", "ANI MDC1200", "mdc1200:1A2B"),
+    NetworkIdTypeInfo("fleetsync", "ID FleetSync flota-jednostka",
+                      "fleetsync:100-1234"),
+    NetworkIdTypeInfo("nxdn", "ID radiowe NXDN", "nxdn:1234"),
+    NetworkIdTypeInfo("dmr", "ID radiowe DMR", "dmr:2601234"),
+    NetworkIdTypeInfo("mqtt", "broker MQTT właściciela",
+                      "mqtt:broker.local"),
+    NetworkIdTypeInfo("coap", "urządzenie CoAP właściciela",
+                      "coap:czujnik.local"),
+    NetworkIdTypeInfo("rtsp", "kamera RTSP właściciela",
+                      "rtsp:kamera.local/stream1"),
+    NetworkIdTypeInfo("onvif", "kamera ONVIF właściciela",
+                      "onvif:kamera.local"),
+    NetworkIdTypeInfo("modbus", "urządzenie Modbus właściciela",
+                      "modbus:plc.local/1"),
+    NetworkIdTypeInfo("bacnet", "urządzenie BACnet właściciela",
+                      "bacnet:sterownik.local/1234"),
+    NetworkIdTypeInfo("upnp", "urządzenie UPnP właściciela",
+                      "upnp:router.local"),
+    NetworkIdTypeInfo("telnet", "urządzenie Telnet właściciela",
+                      "telnet:urzadzenie.local"),
+    NetworkIdTypeInfo("phone",
+                      "numer telefonu — tylko opcjonalne "
+                      "alternatywne ID, nie podstawowe",
+                      "phone:+48600100200", primary=False),
+    NetworkIdTypeInfo("msisdn",
+                      "MSISDN — tylko opcjonalne alternatywne ID, "
+                      "nie podstawowe",
+                      "msisdn:+48600100200", primary=False),
+)
+
+
+def list_network_id_types() -> tuple[NetworkIdTypeInfo, ...]:
+    """Katalog typów ID użytkownika (typ, opis PL, przykład)."""
+    return ID_TYPE_CATALOG
+
+
+def network_id_types_help_text() -> str:
+    """Katalog typów ID jako tekst pomocy (CLI --list-id-types)."""
+    lines = ["Typy ID użytkownika (podstawowe ID = adres sieciowy; "
+             "telefon tylko jako alternatywne ID):"]
+    for info in ID_TYPE_CATALOG:
+        aliases = (f" (alias: {', '.join(info.aliases)})"
+                   if info.aliases else "")
+        kind = "podstawowe" if info.primary else "alternatywne"
+        lines.append(f"  {info.type:<12} {kind:<12} "
+                     f"{info.description}, np. {info.example}"
+                     f"{aliases}")
+    return "\n".join(lines)
 
 
 def _luhn_ok(digits: str) -> bool:
@@ -544,14 +739,86 @@ def _normalize_phone(value: str) -> str:
     return digits
 
 
+# Numer telefonu to tylko opcjonalne alternatywne ID użytkownika:
+# nigdy nie jest wymagany i nigdy nie jest podstawowym ID
+# (podstawowe ID to adres sieciowy, np. MAC/IP/pager:1234567).
+PHONE_ID_TYPES = ("phone", "msisdn")
+
+
+def normalize_phone_number(value: str) -> str:
+    """
+    Numer telefonu jako alternatywne ID, w postaci E.164.
+
+    Przyjmuje "+48600100200", polski 9-cyfrowy skrót "600100200"
+    oraz postaci z prefiksem "phone:+48..." / "msisdn:+48...".
+    Nieprawidłowy numer zgłasza ValueError.
+    """
+    text = str(value).strip()
+    lowered = text.lower()
+    for kind in PHONE_ID_TYPES:
+        for separator in (":", "="):
+            if lowered.startswith(kind + separator):
+                text = text[len(kind) + 1:].strip()
+                break
+    return _normalize_phone(text)
+
+
+def is_phone_network_id(value: str) -> bool:
+    """Czy ID jest numerem telefonu (phone:/msisdn:/gołe +48...)."""
+    return network_id_type(value) in PHONE_ID_TYPES
+
+
+def is_primary_network_id(value: str) -> bool:
+    """
+    Czy ID może być podstawowym ID użytkownika (adresem sieciowym).
+
+    False dla numeru telefonu (phone/msisdn) — to tylko
+    alternatywne ID. True dla reszty, w tym pager:1234567.
+    Nieprawidłowe ID zgłasza ValueError.
+    """
+    return network_id_type(value) not in PHONE_ID_TYPES
+
+
+def _mask_phone(phone: str | None) -> str:
+    """Maska numeru do potwierdzeń o kontakcie, np. +48*****200."""
+    if not phone:
+        return "-"
+    if len(phone) <= 6:
+        return "***"
+    return phone[:3] + "*****" + phone[-3:]
+
+
 def normalize_network_id(value: str) -> str:
     """
-    Unikalne ID użytkownika. Dozwolone postaci:
+    Unikalne ID użytkownika. Podstawowe ID to adres sieciowy
+    (jak pager bez numeru telefonu); numer telefonu jest tylko
+    opcjonalnym alternatywnym ID i jako network_id jest przy
+    zapisie profilu przenoszony do pola phone. Dozwolone postaci:
         MAC chipa        AA:BB:CC:DD:EE:FF        (albo mac:AA:...)
         stały adres IP   192.168.1.20 / IPv6      (albo ip:...)
-        numer telefonu   phone:+48600100200       (albo samo +48...)
+        pager            pager:1234567            (CAP code/RIC POCSAG,
+                         capcode:0123456           1-7 cyfr, zera
+                                                   wiodące zachowane;
+                                                   kanonicznie pager:...)
+        flex             flex:1234567             (adres FLEX, 7-10 cyfr)
+        twotone          twotone:871-1050         (Quick Call II, Hz
+                         twotone:871.5-1050.2      250-3500, A != B)
+        aprs             aprs:SP3ABC-9            (znak 3-7 znaków
+                                                   z cyfrą, SSID 0-15)
+        meshtastic       meshtastic:!a1b2c3d4     (node ID, 8 hex)
+        lora             lora:0011223344556677    (DevEUI, 16 hex;
+                         deveui:...                alias deveui:)
+        bluetooth        bluetooth:AA:BB:CC:DD:EE:FF (MAC Bluetooth;
+                         ble:...                   alias ble:)
+        zigbee/thread    zigbee:00124B0001ABCDEF  (EUI-64, 16 hex)
+        nfc              nfc:04A1B2C3D4E5F6       (UID 4/7/10 bajtów)
+        rfid             rfid:3014257BF7194E4000000001 (EPC 96 bitów)
+                         Pełny katalog: ID_TYPE_CATALOG /
+                         list_network_id_types() / --list-id-types.
+        numer telefonu   phone:+48600100200       (albo samo +48...;
+                                                   tylko alternatywne ID)
         dane komórkowe   imsi:260010123456789     (14-15 cyfr)
-                         iccid:8948001234567890123 (19-20 cyfr, Luhn)
+                         iccid:8948001234567890120 (19-20 cyfr, Luhn)
                          imei:356938035643809      (15 cyfr, Luhn)
                          msisdn:+48600100200       (E.164)
         satelitarne      satphone:+881612345678    (dowolna sieć sat.)
@@ -559,6 +826,9 @@ def normalize_network_id(value: str) -> str:
                          inmarsat:+870... / thuraya:+88216...
                          isn:... (Inmarsat Serial Number)
                          esn:A1B2C3D4 / meid:A1000012345678 (hex)
+        xcap             xcap:armani@example.org  (adres użytkownika
+                                                   XCAP, RFC 4825;
+                                                   klient: xcap.py)
         dispatch/radio   sip:armani@pbx.local     (telefonia SIP/PBX)
                          p25:1234567              (P25 Unit ID)
                          mdc1200:1A2B             (ANI MDC1200)
@@ -605,10 +875,49 @@ def normalize_network_id(value: str) -> str:
         return ipaddress.ip_address(value).compressed
     except ValueError:
         raise ValueError(
-            f"Nieprawidłowe ID użytkownika: {value!r}. Podaj adres MAC "
-            "(AA:BB:CC:DD:EE:FF), stały adres IP, numer telefonu "
-            "(phone:+48...), albo dane komórkowe z prefiksem: "
-            "imsi:/iccid:/imei:/msisdn:.") from None
+            f"Nieprawidłowe ID użytkownika: {value!r}. Podaj adres "
+            "sieciowy: MAC (AA:BB:CC:DD:EE:FF), stały adres IP, "
+            "pager:1234567, albo dane komórkowe z prefiksem: "
+            "imsi:/iccid:/imei:. Numer telefonu (phone:+48...) jest "
+            "tylko alternatywnym ID.") from None
+
+
+def _normalize_hex_id(kind: str, raw: str, original: str,
+                      lengths: tuple[int, ...], hint: str) -> str:
+    """ID hex o ustalonej długości; separatory :/- i spacje w
+    wejściu są usuwane, postać kanoniczna wielkimi literami."""
+    compact = re.sub(r"[:\-\s]", "", raw.strip())
+    if len(compact) not in lengths \
+            or not re.fullmatch(r"[0-9A-Fa-f]+", compact):
+        raise ValueError(f"{hint}: {original!r}.")
+    return f"{kind}:{compact.upper()}"
+
+
+def _normalize_twotone_id(raw: str, original: str) -> str:
+    """Two-tone Quick Call II: twotone:<freqA>-<freqB> w Hz,
+    250-3500, maks. 1 miejsce dziesiętne, A != B, kanonicznie
+    bez zbędnego .0 (np. twotone:871-1050, twotone:871.5-1050.2)."""
+    match = re.fullmatch(
+        r"(\d+(?:[.,]\d)?)-(\d+(?:[.,]\d)?)", raw.strip())
+    if not match:
+        raise ValueError(
+            f"Sekwencja two-tone ma format twotone:<freqA>-<freqB> "
+            f"w Hz: {original!r}. Podaj np. twotone:871-1050.")
+    tenths = []
+    for part in match.groups():
+        whole, _, fraction = part.replace(",", ".").partition(".")
+        tenths.append(int(whole) * 10 + int(fraction or "0"))
+    if not all(2500 <= value <= 35000 for value in tenths) \
+            or tenths[0] == tenths[1]:
+        raise ValueError(
+            f"Częstotliwości two-tone mają zakres 250-3500 Hz "
+            f"i muszą się różnić: {original!r}. "
+            "Podaj np. twotone:871-1050.")
+    canonical = [
+        str(value // 10) if value % 10 == 0
+        else f"{value // 10}.{value % 10}"
+        for value in tenths]
+    return f"twotone:{canonical[0]}-{canonical[1]}"
 
 
 def _normalize_typed_network_id(kind: str, raw: str,
@@ -625,6 +934,95 @@ def _normalize_typed_network_id(kind: str, raw: str,
                 f"Nieprawidłowy adres IP: {original!r}.") from None
     if kind in ("phone", "msisdn"):
         return f"{kind}:{_normalize_phone(raw)}"
+    if kind in ("pager", "capcode"):
+        # CAP code pagera: 1-7 cyfr, zera wiodące zachowane,
+        # postać kanoniczna zawsze pager:<cyfry>.
+        digits = re.sub(r"[\s\-]", "", raw)
+        if not re.fullmatch(r"\d{1,7}", digits):
+            raise ValueError(
+                f"CAP code pagera ma 1-7 cyfr: {original!r}. "
+                "Podaj np. pager:1234567.")
+        return f"pager:{digits}"
+    if kind == "flex":
+        digits = re.sub(r"[\s\-]", "", raw)
+        if not re.fullmatch(r"\d{7,10}", digits):
+            raise ValueError(
+                f"Adres FLEX ma 7-10 cyfr: {original!r}. "
+                "Podaj np. flex:1234567.")
+        return f"flex:{digits}"
+    if kind == "twotone":
+        return _normalize_twotone_id(raw, original)
+    if kind == "aprs":
+        match = re.fullmatch(r"([A-Za-z0-9]{3,7})(?:-(\d{1,2}))?",
+                             raw.strip())
+        if not match or not any(ch.isdigit()
+                                for ch in match.group(1)):
+            raise ValueError(
+                f"Znak APRS ma 3-7 znaków alfanumerycznych z co "
+                f"najmniej jedną cyfrą i opcjonalne SSID 0-15: "
+                f"{original!r}. Podaj np. aprs:SP3ABC-9.")
+        callsign = match.group(1).upper()
+        if match.group(2) is None:
+            return f"aprs:{callsign}"
+        ssid = int(match.group(2))
+        if ssid > 15:
+            raise ValueError(
+                f"SSID APRS ma zakres 0-15: {original!r}. "
+                "Podaj np. aprs:SP3ABC-9.")
+        return f"aprs:{callsign}-{ssid}"
+    if kind == "meshtastic":
+        node = raw.strip()
+        if node.startswith("!"):
+            node = node[1:]
+        if not re.fullmatch(r"[0-9A-Fa-f]{8}", node):
+            raise ValueError(
+                f"Node ID Meshtastic ma 8 cyfr hex: {original!r}. "
+                "Podaj np. meshtastic:!a1b2c3d4.")
+        return f"meshtastic:!{node.lower()}"
+    if kind in ("lora", "deveui"):
+        return _normalize_hex_id("lora", raw, original, (16,),
+                                 "DevEUI LoRaWAN ma 16 cyfr hex, "
+                                 "np. lora:0011223344556677")
+    if kind in ("bluetooth", "ble"):
+        if not _MAC_RE.match(raw.strip()):
+            raise ValueError(
+                f"Adres Bluetooth ma format MAC: {original!r}. "
+                "Podaj np. bluetooth:AA:BB:CC:DD:EE:FF.")
+        return "bluetooth:" + raw.strip().replace("-", ":").upper()
+    if kind in ("zigbee", "thread"):
+        return _normalize_hex_id(
+            kind, raw, original, (16,),
+            f"EUI-64 {kind.capitalize()} ma 16 cyfr hex, "
+            f"np. {kind}:00124B0001ABCDEF")
+    if kind == "nfc":
+        return _normalize_hex_id(
+            "nfc", raw, original, (8, 14, 20),
+            "UID NFC ma 4/7/10 bajtów (8/14/20 cyfr hex), "
+            "np. nfc:04A1B2C3D4E5F6")
+    if kind == "rfid":
+        return _normalize_hex_id(
+            "rfid", raw, original, (16, 24, 32),
+            "EPC RFID ma 24 cyfry hex (96 bitów; dopuszczalne "
+            "też 16 i 32), np. rfid:3014257BF7194E4000000001")
+    if kind == "xcap":
+        # Adres użytkownika XCAP (RFC 4825), jak sip: domena
+        # małymi literami, całość maks. 45 znaków (nagłówek).
+        match = re.fullmatch(
+            r"([A-Za-z0-9._%+\-]+)@"
+            r"([A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?"
+            r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?)*)",
+            raw.strip())
+        if not match:
+            raise ValueError(
+                f"Nieprawidłowy adres XCAP: {original!r}. Podaj "
+                "xcap:uzytkownik@domena, np. "
+                "xcap:armani@example.org.")
+        canonical = f"xcap:{match.group(1)}@{match.group(2).lower()}"
+        if len(canonical) > NETWORK_ID_BYTES:
+            raise ValueError(
+                f"Adres XCAP za długi (maks. {NETWORK_ID_BYTES} "
+                f"znaków w nagłówku): {original!r}.")
+        return canonical
     digits = re.sub(r"[\s\-]", "", raw)
     if kind == "imsi":
         if not re.fullmatch(r"\d{14,15}", digits):
@@ -655,9 +1053,13 @@ def _normalize_typed_network_id(kind: str, raw: str,
 
 
 def network_id_type(value: str) -> str:
-    """Typ ID użytkownika: mac/ip/phone/imsi/iccid/imei/msisdn."""
+    """Typ ID użytkownika, np. mac/ip/pager/flex/twotone/aprs/
+    meshtastic/lora/bluetooth/zigbee/thread/nfc/rfid/phone."""
     canonical = normalize_network_id(value)
-    for kind in ("phone", "imsi", "iccid", "imei", "msisdn",
+    for kind in ("phone", "imsi", "iccid", "imei", "msisdn", "pager",
+                 "flex", "twotone", "aprs", "meshtastic", "lora",
+                 "bluetooth", "zigbee", "thread", "nfc", "rfid",
+                 "xcap",
                  "satphone", "iridium", "globalstar", "inmarsat",
                  "thuraya", "isn", "esn", "meid",
                  "sip", "p25", "mdc1200", "fleetsync", "nxdn", "dmr",
@@ -762,10 +1164,17 @@ class UserProfile:
         passphrase_env: nazwa zmiennej środowiskowej z hasłem wspólnym
                         tylko dla tej pary użytkowników (opcjonalne,
                         zalecane zamiast jednego hasła dla wszystkich),
-        network_id:     unikalne ID w postaci adresu sieciowego: MAC chipa
-                        albo stały adres IP. W swoim systemie każdy
-                        użytkownik dodaje adresy swobodnie; obcy nie może
-                        ingerować w cudzą książkę ani system,
+        network_id:     podstawowe ID użytkownika: unikalny adres
+                        sieciowy, np. MAC chipa, stały adres IP albo
+                        pager:1234567 (jak pager bez numeru telefonu).
+                        W swoim systemie każdy użytkownik dodaje
+                        adresy swobodnie; obcy nie może ingerować
+                        w cudzą książkę ani system. Stary network_id
+                        typu phone:/msisdn: jest przenoszony do pola
+                        phone, a network_id czyszczony,
+        phone:          opcjonalny numer telefonu (E.164) jako
+                        alternatywne ID; nigdy wymagany i nigdy nie
+                        zastępuje adresu sieciowego,
         permissions:    uprawnienia; Armani ma ROOT_PERMISSION +
                         WRITE_EXTERNAL_STORAGE. Każdy inny użytkownik ma
                         FAKEROOT_PERMISSION + WRITE_EXTERNAL_STORAGE tylko
@@ -790,8 +1199,8 @@ class UserProfile:
     enabled: bool = True
     passphrase_env: str | None = None
     voice_profile: str | None = None  # np. "adam.voice" (profil domyślny)
-    network_id: str | None = None     # MAC/IP/telefon/IMSI/ICCID/IMEI/MSISDN
-    phone: str | None = None          # numer telefonu z kontaktów
+    network_id: str | None = None     # podstawowe ID: MAC/IP/pager:/IMSI/ICCID/IMEI
+    phone: str | None = None          # opcjonalne alternatywne ID: numer E.164
     source: str | None = None         # skąd kontakt: phone/messenger/whatsapp/signal/telegram
     permissions: tuple[str, ...] = ()
     dog_flag: bool = False            # flaga psów Przypała (oznacz/odznacz)
@@ -812,9 +1221,34 @@ class UserProfile:
             raise ValueError(
                 f"Dystans powiadomienia użytkownika {self.id} musi być "
                 f"dodatni: {self.alert_distance_m}")
+        # Telefon: opcjonalne alternatywne ID, normalizowane do
+        # E.164. Pusty/None zostaje None, nieprawidłowy numer to
+        # ValueError (import kontaktów zeruje go wcześniej sam).
+        phone = self.phone
+        if phone is not None and not str(phone).strip():
+            phone = None
+        if phone is not None:
+            phone = normalize_phone_number(str(phone))
+        object.__setattr__(self, "phone", phone)
         if self.network_id is not None:
-            object.__setattr__(
-                self, "network_id", normalize_network_id(self.network_id))
+            canonical = normalize_network_id(self.network_id)
+            if network_id_type(canonical) in PHONE_ID_TYPES:
+                # Migracja starych książek: numer telefonu nie jest
+                # podstawowym ID, więc ląduje w polu phone, a
+                # network_id zostaje pusty do ustawienia adresu
+                # sieciowego (MAC/IP/pager:...).
+                migrated = normalize_phone_number(canonical)
+                if phone is None:
+                    object.__setattr__(self, "phone", migrated)
+                elif phone != migrated:
+                    raise ValueError(
+                        f"Konflikt ID użytkownika {self.id}: network_id "
+                        "typu phone/msisdn wskazuje inny numer niż pole "
+                        "phone. Zostaw jeden numer jako alternatywne ID "
+                        "i ustaw adres sieciowy jako podstawowe ID.")
+                object.__setattr__(self, "network_id", None)
+            else:
+                object.__setattr__(self, "network_id", canonical)
         object.__setattr__(self, "permissions", tuple(
             LEGACY_PERMISSIONS.get(p, p) for p in self.permissions))
         unknown = set(self.permissions) - KNOWN_PERMISSIONS
@@ -984,6 +1418,9 @@ def import_contacts(book: "AddressBook",
                     source: str) -> tuple[int, int]:
     """Dodaje kontakty jako znajomych z książki (relacja: kontakt, bez
     prawa połączenia), oznaczając źródło. Duplikaty (nazwa+numer) pomija.
+    Numer telefonu jest tylko alternatywnym ID: nieprawidłowy numer
+    albo numer należący już do innej osoby jest zerowany, a kontakt
+    i tak dodawany — import nie wywala się na jednym złym numerze.
     Zwraca (dodano, pominięto)."""
     if source not in CONTACT_SOURCES:
         raise ValueError(f"Nieznane źródło kontaktów: {source}. "
@@ -991,10 +1428,21 @@ def import_contacts(book: "AddressBook",
     added = skipped = 0
     for name, phone in contacts:
         name = (name or "").strip()
-        if not name or any(u.display_name == name and u.phone == phone
+        try:
+            normalized_phone = (normalize_phone_number(str(phone))
+                                if phone and str(phone).strip()
+                                else None)
+        except ValueError:
+            normalized_phone = None
+        if not name or any(u.display_name == name
+                           and u.phone == normalized_phone
                            for u in book.users.values()):
             skipped += 1
             continue
+        if normalized_phone is not None and book.find_by_phone(
+                normalized_phone) is not None:
+            normalized_phone = None  # numer już należy do kogoś innego
+        phone = normalized_phone
         base = _slugify_contact_id(name)
         user_id, n = base, 2
         while (user_id in book.users or user_id in RESERVED_USER_IDS
@@ -1147,8 +1595,12 @@ class AddressBook:
             users[user.id] = user
         book = cls(self_user=self_user, users=users,
                    admin_id=data.get("admin_id"))
-        book._validate_unique_network_ids()
+        book._validate_unique_ids()
         return book
+
+    def _validate_unique_ids(self) -> None:
+        self._validate_unique_network_ids()
+        self._validate_unique_phones()
 
     def _validate_unique_network_ids(self) -> None:
         seen: dict[str, str] = {}
@@ -1161,6 +1613,22 @@ class AddressBook:
                     f"do dwóch użytkowników: {seen[user.network_id]} "
                     f"i {user.id}. Adres musi być unikalny.")
             seen[user.network_id] = user.id
+
+    def _validate_unique_phones(self) -> None:
+        # Numer telefonu jako alternatywne ID też musi być
+        # unikalny w książce; komunikat podaje tylko id
+        # użytkowników, bez samego numeru.
+        seen: dict[str, str] = {}
+        for user in [self.self_user, *self.users.values()]:
+            if not user.phone:
+                continue
+            if user.phone in seen:
+                raise ValueError(
+                    "Ten sam numer telefonu (alternatywne ID) jest "
+                    f"przypisany do dwóch użytkowników: "
+                    f"{seen[user.phone]} i {user.id}. Numer musi być "
+                    "unikalny w książce.")
+            seen[user.phone] = user.id
 
     def set_admin(self, user_id: str) -> UserProfile:
         """Nie ma przekazywania administracji.
@@ -1192,32 +1660,89 @@ class AddressBook:
         user = self.get(user_id)
         return bool(user and user.can_connect)
 
+    def find_by_network_id(self, value: str) -> UserProfile | None:
+        """
+        Szuka użytkownika (też właściciela) po adresie sieciowym.
+
+        Wejście jest normalizowane (MAC/IP/pager:... itd.).
+        phone:/msisdn:/goły numer szuka po polu phone, bo numer
+        telefonu jest tylko alternatywnym ID. Zwraca profil albo
+        None; nieprawidłowe ID zgłasza ValueError. Samo znalezienie
+        nie daje prawa połączenia — od tego jest require_friend.
+        """
+        canonical = normalize_network_id(str(value).strip())
+        if network_id_type(canonical) in PHONE_ID_TYPES:
+            return self.find_by_phone(canonical)
+        for user in [self.self_user, *self.users.values()]:
+            if user.network_id == canonical:
+                return user
+        return None
+
+    def find_by_phone(self, value: str) -> UserProfile | None:
+        """
+        Szuka użytkownika (też właściciela) po numerze telefonu.
+
+        Przyjmuje +48..., polski 9-cyfrowy skrót i phone:/msisdn:.
+        Zwraca profil albo None; nieprawidłowy numer zgłasza
+        ValueError. Sam numer nie daje prawa połączenia.
+        """
+        number = normalize_phone_number(str(value).strip())
+        for user in [self.self_user, *self.users.values()]:
+            if user.phone == number:
+                return user
+        return None
+
+    def _find_by_selector(self, selector: str) -> UserProfile | None:
+        """Selektor: id, adres sieciowy albo numer telefonu."""
+        text = str(selector).strip()
+        if text.lower() == self.self_user.id:
+            return self.self_user
+        user = self.get(text)
+        if user is not None:
+            return user
+        try:
+            return self.find_by_network_id(text)
+        except ValueError:
+            pass
+        try:
+            return self.find_by_phone(text)
+        except ValueError:
+            return None
+
     def require_friend(self, user_id: str) -> UserProfile:
         """
         Zwraca profil znajomego albo zgłasza PermissionError.
 
-        To jest egzekwowanie reguły braku połączenia user-to-user
-        z osobą, która nie jest zdefiniowana jako znajomy.
+        Selektorem może być id, adres sieciowy (MAC/pager:...)
+        albo numer telefonu (+48... / phone:+48...). To jest
+        egzekwowanie reguły braku połączenia user-to-user z osobą,
+        która nie jest zdefiniowana jako znajomy: sam adres/numer
+        obcego, kontakt acquaintance/blocked, wyłączony znajomy
+        i własny adres/numer zawsze kończą się odmową.
         """
-        user_id = user_id.lower()
-        if user_id == self.self_user.id:
-            raise PermissionError(
-                "Brak połączenia: nie możesz połączyć się sam ze sobą.")
-        user = self.get(user_id)
+        user = self._find_by_selector(user_id)
         if user is None:
             raise PermissionError(
-                f"Brak połączenia: użytkownik '{user_id}' nie jest "
-                "zdefiniowany w książce adresowej.")
+                "Brak połączenia: taki użytkownik, adres sieciowy "
+                "ani numer telefonu nie jest zdefiniowany w książce "
+                "adresowej jako znajomy.")
+        if user.id == self.self_user.id:
+            raise PermissionError(
+                "Brak połączenia: nie możesz połączyć się sam ze sobą.")
         if user.relation is not Relation.FRIEND:
             raise PermissionError(
-                f"Brak połączenia: użytkownik '{user_id}' nie jest "
+                f"Brak połączenia: użytkownik '{user.id}' nie jest "
                 f"oznaczony jako znajomy "
                 f"(relation={user.relation.value}).")
         if not user.enabled:
             raise PermissionError(
-                f"Brak połączenia: znajomy '{user_id}' jest wyłączony "
+                f"Brak połączenia: znajomy '{user.id}' jest wyłączony "
                 "(enabled=false).")
         return user
+
+    def resolve_friend_selector(self, selector: str) -> UserProfile:
+        """Selektor id/adres/numer -> jeden friend+enabled."""
+        return self.require_friend(selector)
 
     def friends(self) -> list[UserProfile]:
         return [u for u in self.users.values() if u.can_connect]
@@ -1227,14 +1752,15 @@ class AddressBook:
         Rozwija definicję użytkownika na listę znajomych:
           "all"   -> wszyscy aktywni znajomi (wszyscy),
           "noone" -> pusta lista (nikt),
-          inne id -> jeden znajomy (reguła książki adresowej).
+          id / adres sieciowy / numer telefonu -> jeden znajomy
+          (reguła książki adresowej: tylko friend+enabled).
         """
-        selector = selector.lower()
-        if selector == USER_ALL:
+        text = str(selector).strip()
+        if text.lower() == USER_ALL:
             return self.friends()
-        if selector == USER_NOONE:
+        if text.lower() == USER_NOONE:
             return []
-        return [self.require_friend(selector)]
+        return [self.require_friend(text)]
 
     # -- swobodne dodawanie i usuwanie użytkowników -------------------------
 
@@ -1258,7 +1784,7 @@ class AddressBook:
         # W swoim systemie każdy swobodnie dodaje adresy sieciowe.
         self.users[user.id] = user
         try:
-            self._validate_unique_network_ids()
+            self._validate_unique_ids()
             self._validate_single_admin()
         except ValueError:
             if existing is None:
@@ -1275,8 +1801,18 @@ class AddressBook:
         Każdy użytkownik robi to swobodnie w swoim systemie, we własnej
         książce adresowej. Obcy użytkownik nie ma jak ingerować w cudzą
         książkę: protokół nie przyjmuje zdalnych komend ustawień.
+        Numer telefonu jest odrzucany: to tylko opcjonalne
+        alternatywne ID (set_phone), nie podstawowe ID.
         """
         normalized = normalize_network_id(network_id)
+        if network_id_type(normalized) in PHONE_ID_TYPES:
+            raise ValueError(
+                "Numer telefonu nie jest podstawowym ID użytkownika "
+                "i nie zastępuje adresu sieciowego. Ustaw go jako "
+                f"opcjonalne alternatywne ID: dodaj telefon "
+                f"{user_id.lower()} <numer> w książce albo "
+                f"--set-phone {user_id.lower()} <numer>. Podstawowe "
+                "ID to adres sieciowy, np. MAC, IP albo pager:1234567.")
         user_id = user_id.lower()
         if user_id == self.self_user.id:
             updated = dataclass_replace(self.self_user,
@@ -1284,7 +1820,7 @@ class AddressBook:
             old = self.self_user
             object.__setattr__(self, "self_user", updated)
             try:
-                self._validate_unique_network_ids()
+                self._validate_unique_ids()
             except ValueError:
                 object.__setattr__(self, "self_user", old)
                 raise
@@ -1297,7 +1833,51 @@ class AddressBook:
         updated = dataclass_replace(user, network_id=normalized)
         self.users[user_id] = updated
         try:
-            self._validate_unique_network_ids()
+            self._validate_unique_ids()
+        except ValueError:
+            self.users[user_id] = user
+            raise
+        return updated
+
+    def set_phone(self, user_id: str,
+                  phone: str | None) -> UserProfile:
+        """
+        Ustawia/czyści numer telefonu jako alternatywne ID.
+
+        Działa dla właściciela książki (własny numer) i dla
+        kontaktu w książce. phone=None, pusty albo "usun" czyści
+        numer. Numer jest normalizowany do E.164 i musi być
+        unikalny w książce. Telefon nigdy nie jest wymagany
+        i nie zastępuje adresu sieciowego (network_id).
+        """
+        if phone is not None and str(phone).strip().lower() in (
+                "", "usun", "usuń", "clear", "brak", "-"):
+            normalized = None
+        elif phone is None:
+            normalized = None
+        else:
+            normalized = normalize_phone_number(str(phone))
+        user_id = user_id.lower()
+        if user_id == self.self_user.id:
+            updated = dataclass_replace(self.self_user,
+                                        phone=normalized)
+            old = self.self_user
+            object.__setattr__(self, "self_user", updated)
+            try:
+                self._validate_unique_ids()
+            except ValueError:
+                object.__setattr__(self, "self_user", old)
+                raise
+            return updated
+        user = self.get(user_id)
+        if user is None:
+            raise ValueError(
+                f"Użytkownik '{user_id}' nie istnieje w książce "
+                "adresowej.")
+        updated = dataclass_replace(user, phone=normalized)
+        self.users[user_id] = updated
+        try:
+            self._validate_unique_ids()
         except ValueError:
             self.users[user_id] = user
             raise
@@ -3130,8 +3710,26 @@ class Communicator:
         if self.address_book_path:
             self.address_book.save(self.address_book_path)
 
+    def _self_phone_command(self, parsed: ParsedCommand) -> None:
+        """Własny numer jako alternatywne ID; dostępny zawsze."""
+        try:
+            user = self.address_book.set_phone(
+                self.address_book.self_user.id, parsed.text)
+            self._save_book()
+            if user.phone:
+                print(f"Twój numer telefonu (alternatywne ID): "
+                      f"{user.phone}. Podstawowe ID to adres "
+                      f"sieciowy: {user.network_id or '-'}.")
+            else:
+                print("Usunięto Twój numer telefonu "
+                      "(alternatywne ID). Podstawowe ID to adres "
+                      f"sieciowy: {user.network_id or '-'}.")
+        except (PermissionError, ValueError) as exc:
+            print(exc)
+
     def _book_command(self, parsed: ParsedCommand) -> None:
-        """Komendy dostępne tylko w książce: dodaj, usun, dodaj adres."""
+        """Komendy dostępne tylko w książce: dodaj, usun, dodaj adres,
+        dodaj/usun telefon."""
         try:
             if parsed.command == "add_user":
                 user = self.address_book.add_user(UserProfile(
@@ -3141,7 +3739,7 @@ class Communicator:
                 self._save_book()
                 print(f"Dodano użytkownika {user.display_name} ({user.id}), "
                       f"relacja: {user.relation.label_pl}. Adres sieciowy "
-                      f"dodasz komendą: dodaj adres {user.id} <ID: MAC/IP/phone:/imsi:/iccid:/imei:/msisdn:>")
+                      f"dodasz komendą: dodaj adres {user.id} <ID: MAC/IP/pager:/imsi:/iccid:/imei:>")
             elif parsed.command == "remove_user":
                 user = self.address_book.remove_user(parsed.target_id or "")
                 self._save_book()
@@ -3153,6 +3751,21 @@ class Communicator:
                 self._save_book()
                 print(f"Adres sieciowy użytkownika {user.display_name} "
                       f"({user.id}): {user.network_id}")
+            elif parsed.command == "set_phone":
+                user = self.address_book.set_phone(
+                    parsed.target_id or "", parsed.text)
+                self._save_book()
+                # Potwierdzenie o kontakcie bez pełnego numeru.
+                print(f"Numer telefonu użytkownika "
+                      f"{user.display_name} ({user.id}) ustawiony "
+                      f"jako alternatywne ID: {_mask_phone(user.phone)}.")
+            elif parsed.command == "remove_phone":
+                user = self.address_book.set_phone(
+                    parsed.target_id or "", None)
+                self._save_book()
+                print(f"Usunięto numer telefonu użytkownika "
+                      f"{user.display_name} ({user.id}) "
+                      "(alternatywne ID).")
             elif parsed.command == "set_dog_flag":
                 user = self.address_book.set_dog_flag(
                     parsed.target_id or "", True,
@@ -3246,8 +3859,11 @@ class Communicator:
             print(hint)
             return
         if command in ("add_user", "remove_user", "add_network_id",
+                       "set_phone", "remove_phone",
                        "set_dog_flag", "clear_dog_flag"):
             self._book_command(parsed)
+        elif command == "set_self_phone":
+            self._self_phone_command(parsed)
         elif command == "say":
             self.send_text_message(parsed.text or "")
         elif command == "thought":
@@ -3315,8 +3931,10 @@ class Communicator:
                 book_mode.enter()
                 print("Książka adresowa. Dostępne komendy: polacz <id>, "
                       "dodaj <id> [nazwa] [znajomy], usun <id>, "
-                      "dodaj adres <id> <ID: MAC/IP/phone:/imsi:/iccid:/imei:/msisdn:>, oznacz <id> [dystans], "
-                      "odznacz <id>. Wyjście: wyjdz")
+                      "dodaj adres <id> <ID: MAC/IP/pager:/imsi:/iccid:/imei:>, "
+                      "dodaj telefon <id> <numer>, usun telefon <id>, "
+                      "oznacz <id> [dystans], odznacz <id>. "
+                      "Wyjście: wyjdz")
                 print_users(self.address_book)
                 continue
             if command == "exit_book":
@@ -3332,8 +3950,11 @@ class Communicator:
                 print(hint)
                 continue
             if command in ("add_user", "remove_user", "add_network_id",
+                           "set_phone", "remove_phone",
                            "set_dog_flag", "clear_dog_flag"):
                 self._book_command(parsed)
+            elif command == "set_self_phone":
+                self._self_phone_command(parsed)
             elif command == "say":
                 self.send_text_message(parsed.text or "")
             elif command == "thought":
@@ -3597,6 +4218,7 @@ def print_users(book: AddressBook) -> None:
     permissions = ", ".join(book.self_user.permissions) or "brak"
     print(f"Ja: {book.self_user.display_name} ({book.self_user.id}), "
           f"adres sieciowy: {book.self_user.network_id or '-'}, "
+          f"telefon (alternatywne ID): {book.self_user.phone or '-'}, "
           f"uprawnienia: {permissions}")
     print(f"Administrator (tylko jeden): {book.admin_id}")
     print("Użytkownicy w książce adresowej:")
@@ -3605,11 +4227,13 @@ def print_users(book: AddressBook) -> None:
         address = f"{user.address}:{user.port}" if user.address else "-"
         voice = f" głos: {user.voice_profile}" if user.voice_profile else ""
         network = f" adres sieciowy: {user.network_id or '-'}"
+        phone = (f" telefon: {_mask_phone(user.phone)}"
+                 if user.phone else "")
         dogs = (f" 🐕 psy: {user.alert_distance_m:g} m"
                 if user.dog_flag else "")
         print(f"  {user.id:<16} {user.display_name:<24} "
               f"{user.relation.label_pl:<24} połączenie: {allowed:<3} "
-              f"{address}{voice}{network}{dogs}")
+              f"{address}{voice}{network}{phone}{dogs}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -3620,7 +4244,11 @@ def main(argv: list[str] | None = None) -> int:
                         help="plik książki adresowej "
                              "(domyślnie address_book.json)")
     parser.add_argument("--user",
-                        help="id znajomego z książki adresowej, np. jan")
+                        help="znajomy z książki adresowej: id (jan), "
+                             "adres sieciowy (MAC/pager:1234567) albo "
+                             "numer telefonu jako alternatywne ID "
+                             "(+48600100200); all = wszyscy, "
+                             "noone = nikt")
     parser.add_argument("--peer", type=parse_peer,
                         help="opcjonalne nadpisanie adresu znajomego "
                              "HOST:PORT (reguła znajomego nadal obowiązuje)")
@@ -3798,13 +4426,22 @@ def main(argv: list[str] | None = None) -> int:
                         default=DEFAULT_VOICE_THRESHOLD,
                         help="próg zgodności głosu przy --verify-voice")
     parser.add_argument("--network-id",
-                        help="unikalny adres sieciowy dodawanego "
-                             "użytkownika: MAC, IP, phone:+48..., imsi:, iccid:, "
-                             "imei: albo msisdn:+48...")
+                        help="podstawowe ID dodawanego użytkownika: "
+                             "unikalny adres sieciowy, np. MAC, IP, "
+                             "pager:1234567, flex:, aprs:, "
+                             "meshtastic:, lora:, bluetooth: "
+                             "(pełny katalog: --list-id-types; numer "
+                             "telefonu to tylko alternatywne ID: "
+                             "--set-phone)")
     parser.add_argument("--set-network-id", nargs=2,
                         metavar=("ID", "ADRES"),
                         help="ustaw/zmień adres sieciowy użytkownika "
                              "we własnej książce adresowej")
+    parser.add_argument("--set-phone", nargs=2,
+                        metavar=("ID", "NUMER"),
+                        help="ustaw numer telefonu użytkownika (też "
+                             "własny) jako opcjonalne alternatywne "
+                             "ID, np. +48600100200; NUMER=usun czyści")
     parser.add_argument("--set-admin", metavar="ID",
                         help="przekaż administrację użytkownikowi "
                              "(każdy jest fakerootem tylko we własnym systemie)")
@@ -3848,11 +4485,19 @@ def main(argv: list[str] | None = None) -> int:
                         default=SPAM_KICK_SECONDS,
                         help="czas kicka za spam w sekundach "
                              "(domyślnie 180)")
+    parser.add_argument("--list-id-types", action="store_true",
+                        help="pokaż katalog typów ID użytkownika "
+                             "(podstawowe adresy sieciowe i telefon "
+                             "jako alternatywne ID) i zakończ")
     parser.add_argument("--list-devices", action="store_true",
                         help="pokaż urządzenia audio i zakończ")
     parser.add_argument("--self-test", action="store_true",
                         help="przetestuj protokół bez mikrofonu i sieci")
     args = parser.parse_args(argv)
+
+    if args.list_id_types:
+        print(network_id_types_help_text())
+        return 0
 
     if args.self_test:
         self_test()
@@ -3869,15 +4514,17 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     managing = bool(args.add_user or args.remove_user or args.set_relation
-                    or args.set_network_id or args.set_admin
+                    or args.set_network_id or args.set_phone
+                    or args.set_admin
                     or args.oznacz or args.odznacz)
     if sum(bool(x) for x in (args.add_user, args.remove_user,
                              args.set_relation, args.set_network_id,
+                             args.set_phone,
                              args.set_admin, args.oznacz,
                              args.odznacz)) > 1:
         parser.error("wybierz tylko jedną operację: --add-user, "
                      "--remove-user, --set-relation, --set-network-id, "
-                     "--set-admin, --oznacz albo --odznacz")
+                     "--set-phone, --set-admin, --oznacz albo --odznacz")
 
     book_path = Path(args.address_book)
     try:
@@ -3931,6 +4578,17 @@ def main(argv: list[str] | None = None) -> int:
                 book.save(book_path)
                 print(f"Adres sieciowy użytkownika {user.display_name} "
                       f"({user.id}) ustawiony na {user.network_id} "
+                      f"w książce użytkownika {book.self_user.id}.")
+            elif args.set_phone:
+                user_id, phone = args.set_phone
+                user = book.set_phone(user_id, phone)
+                book.save(book_path)
+                if user.id == book.self_user.id:
+                    shown = user.phone or "-"
+                else:
+                    shown = _mask_phone(user.phone)
+                print(f"Numer telefonu użytkownika {user.display_name} "
+                      f"({user.id}) jako alternatywne ID: {shown} "
                       f"w książce użytkownika {book.self_user.id}.")
             elif args.oznacz:
                 user = book.set_dog_flag(

@@ -1,6 +1,11 @@
 //! CLI demo portu Rust: przykładowa książka (Armani/Bakita),
 //! komendy z stdin. Bez sieci i audio sprzętowego — transport
 //! w pamięci pokazuje, co poszłoby do znajomego.
+//!
+//! Podstawowe ID to adres sieciowy (MAC) — przykładowa książka
+//! działa bez numerów telefonu; telefon to opcjonalne ID
+//! alternatywne (`dodaj telefon`, `id telefon`), a `zadzwon`
+//! przyjmuje id, adres sieciowy i numer telefonu.
 
 use std::io::{BufRead, Write};
 
@@ -52,23 +57,41 @@ fn main() {
         match parse_command(&line) {
             Command::Quit => break,
             Command::Book => {
+                let me = &session.book.self_user;
+                println!(
+                    "  {:<10} {:<10} {} adres: {} telefon: {}",
+                    me.id,
+                    me.display_name,
+                    me.relation.label_pl(),
+                    me.network_id.as_deref().unwrap_or("-"),
+                    me.phone.as_deref().unwrap_or("-")
+                );
                 for user in session.book.users.values() {
                     println!(
-                        "  {:<10} {:<10} {} połączenie: {}",
+                        "  {:<10} {:<10} {} połączenie: {} adres: {} \
+                         telefon: {}",
                         user.id,
                         user.display_name,
                         user.relation.label_pl(),
-                        if user.can_connect() { "TAK" } else { "NIE" }
+                        if user.can_connect() { "TAK" } else { "NIE" },
+                        user.network_id.as_deref().unwrap_or("-"),
+                        user.phone.as_deref().unwrap_or("-")
                     );
                 }
             }
             Command::ExitBook => println!("Wyszedłeś z książki."),
             Command::Call { target_id } => {
-                if target_id != session.peer_id {
-                    match session.book.require_friend(&target_id) {
-                        Ok(_) => println!(
+                // Cel to id, adres sieciowy albo numer telefonu;
+                // sam numer obcego nie łączy (friend+enabled).
+                let resolved = session
+                    .book
+                    .require_friend(&target_id)
+                    .map(|user| user.id.clone());
+                if resolved.as_deref() != Ok(session.peer_id.as_str()) {
+                    match resolved {
+                        Ok(id) => println!(
                             "Demo CLI ma sesję tylko z bakita; \
-                             {target_id} jest znajomym w książce."
+                             {id} jest znajomym w książce."
                         ),
                         Err(error) => println!("{error}"),
                     }
@@ -163,6 +186,40 @@ fn main() {
                     Ok(message) => println!(
                         "{message} (kanał: {})",
                         session.voice_router.preferred
+                    ),
+                    Err(error) => println!("{error}"),
+                }
+            }
+            Command::AddNetworkId {
+                target_id,
+                network_id,
+            } => match session.book.set_network_id(&target_id, &network_id)
+            {
+                Ok(user) => println!(
+                    "Adres sieciowy {} ({}): {}",
+                    user.display_name,
+                    user.id,
+                    user.network_id.as_deref().unwrap_or("-")
+                ),
+                Err(error) => println!("{error}"),
+            },
+            Command::AddPhone { target_id, phone } => {
+                match session.book.set_phone(&target_id, Some(&phone)) {
+                    Ok(user) => println!(
+                        "Telefon (ID alternatywne) {} ({}): {}",
+                        user.display_name,
+                        user.id,
+                        user.phone.as_deref().unwrap_or("-")
+                    ),
+                    Err(error) => println!("{error}"),
+                }
+            }
+            Command::SetSelfPhone { phone } => {
+                let me = session.book.self_user.id.clone();
+                match session.book.set_phone(&me, Some(&phone)) {
+                    Ok(user) => println!(
+                        "Twój telefon (ID alternatywne): {}",
+                        user.phone.as_deref().unwrap_or("-")
                     ),
                     Err(error) => println!("{error}"),
                 }

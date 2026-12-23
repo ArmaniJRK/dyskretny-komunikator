@@ -188,19 +188,75 @@ because of it.
 
 ## Unique ID: network address and permissions
 
-Every user has a unique ID stored as `network_id`. As an ID you can
-enter: a chip MAC address, a static IP address, a phone number and
-cellular data — IMSI, ICCID, IMEI and MSISDN:
+A user's primary identification ID is the network address
+(MAC etc.), as on pagers of old, which had no phone number: the
+account and the book entry work without a phone number, on the
+network address alone, stored as `network_id`.
 
 ```bash
 python communicator.py --set-network-id bakita AA:BB:CC:DD:EE:FF
 python communicator.py --set-network-id bakita 192.168.1.20
-python communicator.py --set-network-id bakita phone:+48600100200
+python communicator.py --set-network-id bakita pager:1234567
 python communicator.py --set-network-id bakita imsi:260010123456789
 python communicator.py --set-network-id bakita iccid:8948001234567890120
 python communicator.py --set-network-id bakita imei:356938035643809
-python communicator.py --set-network-id bakita msisdn:+48600100200
+python communicator.py --list-id-types
 ```
+
+### ID type catalog
+
+The primary ID can be of any type from the catalog (full list:
+`python communicator.py --list-id-types`). Every type has format
+validation and a canonical form; a contact by pager capcode works
+the same as by MAC. Phone number and MSISDN are the only
+non-primary types — alternative ID only.
+
+| Type | Example | Description |
+|---|---|---|
+| mac | `AA:BB:CC:DD:EE:FF` | chip MAC address |
+| ip | `192.168.1.50` | static IP address |
+| pager | `pager:1234567` | POCSAG pager CAP code/RIC, 1-7 digits (alias `capcode:`) |
+| flex | `flex:1234567` | FLEX pager address, 7-10 digits |
+| twotone | `twotone:871-1050` | two-tone Quick Call II sequence, 250-3500 Hz |
+| aprs | `aprs:SP3ABC-9` | APRS callsign with optional SSID 0-15 |
+| meshtastic | `meshtastic:!a1b2c3d4` | Meshtastic node ID, 8 hex |
+| lora | `lora:0011223344556677` | LoRaWAN DevEUI, 16 hex (alias `deveui:`) |
+| bluetooth | `bluetooth:AA:BB:CC:DD:EE:FF` | Bluetooth/BLE MAC address (alias `ble:`) |
+| zigbee | `zigbee:00124B0001ABCDEF` | Zigbee EUI-64, 16 hex |
+| thread | `thread:00124B0001ABCDEF` | Thread EUI-64, 16 hex |
+| nfc | `nfc:04A1B2C3D4E5F6` | NFC UID, 4/7/10 bytes |
+| rfid | `rfid:3014257BF7194E4000000001` | RFID EPC, 96 bits |
+| imsi / iccid / imei | `imsi:260010123456789` | cellular SIM/device data (ICCID/IMEI with Luhn) |
+| satphone / iridium / globalstar / inmarsat / thuraya / isn / esn / meid | `iridium:+881612345678` | satellite telephony |
+| sip | `sip:armani@pbx.local` | SIP/PBX address |
+| xcap | `xcap:armani@example.org` | XCAP user address (RFC 4825) |
+| p25 / mdc1200 / fleetsync / nxdn / dmr | `dmr:2601234` | dispatch radio IDs |
+| mqtt / coap / rtsp / onvif / modbus / bacnet / upnp / telnet | `mqtt:broker.local` | owner's own IoT devices |
+| phone / msisdn | `phone:+48600100200` | **alternative ID only**, not primary |
+
+### Phone number as alternative ID
+
+A user's phone number can always alternatively be entered as an
+ID for them and in another user's book: your own number with
+`id telefon +48600100200` (clearing: `id telefon usun`), a
+contact's number in the book with
+`dodaj telefon bakita +48600100200` (clearing:
+`usun telefon bakita`), from the CLI
+`--set-phone bakita +48600100200`. The number is normalized to
+E.164 (a Polish 9-digit number gets +48), an invalid one is
+rejected, and the same number cannot belong to two people in the
+book. A contact can be recognized and selected by number the same
+as by network address (`zadzwon do +48 600 100 200`), but the
+number alone gives a stranger no right to connect: only
+friend+enabled and the receiver's acceptance count. The number is
+never required and does not replace the network address as the
+primary ID: a friend with only a number, without a network
+address, is found by number, but connecting still requires a
+network address. Old books with a `phone:`/`msisdn:` `network_id`
+load with the number migrated to the phone field. A phone number
+is personal data: it never enters telemetry, is not sent to
+strangers, and only the book owner sees it (contacts are printed
+masked).
 
 In the book it works the same: `dodaj adres bakita imei:...`. Bare
 digits without a prefix are rejected as ambiguous (IMSI/ICCID/IMEI
@@ -856,6 +912,86 @@ dependencies — `cd rust && cargo test --offline`. Network
 cryptography (AES-GCM, X25519), UDP/Tor/Redis transport, hardware
 audio, GUI and Android are not ported yet; the ported/not-ported
 list is in [`rust/README.en.md`](rust/README.en.md).
+
+## Node.js (the node/ directory) and translations between Python, Node and Rust
+
+The communicator core in Node.js in the separate
+[`node/`](node/README.en.md) directory: the address book
+(friend+enabled), the ID rule (network address primary, phone
+alternative, ID type catalog with pager/capcode), the session
+state machine with audio only after acceptance, the thought
+flow, the V2K/headphones channel switchable off by the receiver,
+the XCAP client and CLI commands (`zadzwon`, `rozlacz`, `mysl`,
+`wiadomosc`, `ksiazka`, `kanal`). Zero external dependencies,
+Node >= 18:
+
+```sh
+cd node && node --test        # core tests
+node src/main.js ksiazka      # CLI demo
+# on the phone in Termux: pkg install nodejs
+```
+
+The Py2node, Node2py, Rust2node and Node2rust translation
+tables are in [`node/README.en.md`](node/README.en.md), and
+Py2rust and Rust2py in [`rust/README.en.md`](rust/README.en.md).
+Network cryptography (AES-GCM, X25519), UDP/Tor/Redis
+transport, GUI, ASR, real Fish/Piper backends, hardware
+audio/Opus and Przypał are not ported to Node. The `js/`
+directory with GUI OpenTelemetry stays separate.
+### Core translations in every direction
+
+The communicator core exists in three languages (Python in the
+repo root, `node/`, `rust/`) and translations work both ways
+between every pair — six directions:
+
+| Direction | From → to | Table location | Core status |
+|---|---|---|---|
+| Py2node | Python → Node | [`node/README.en.md`](node/README.en.md) | book, 41 ID types, session, thoughts, channel, XCAP, telemetry, CLI |
+| Node2py | Node → Python | [`node/README.en.md`](node/README.en.md) | Python has the whole Node core and more |
+| Rust2node | Rust → Node | [`node/README.en.md`](node/README.en.md) | module by module, same rules |
+| Node2rust | Node → Rust | [`node/README.en.md`](node/README.en.md) | module by module; Rust XCAP has no HTTP transport |
+| Py2rust | Python → Rust | [`rust/README.en.md`](rust/README.en.md) | book, 41 ID types, session, thoughts, channel, XCAP, telemetry, CLI |
+| Rust2py | Rust → Python | [`rust/README.en.md`](rust/README.en.md) | Python has the whole Rust core and more |
+
+Core parity (2026-12-23): the friend+enabled book, the ID rule
+(network address primary like a pager, phone alternative, the
+41-type catalog with the same validation), the session with
+audio after acceptance, the thought flow with its queue and
+the receiver-switchable V2K/headphones channel, text messages
+to friends, CLI commands, the XCAP client and allowlist
+telemetry are in all three languages. Outside the core and not
+ported to Node/Rust: network cryptography (AES-GCM, X25519),
+UDP/Tor/Redis transport, GUI, ASR, real Fish/Piper backends,
+hardware audio/Opus, Przypał, plus the telemetry OTLP exporter
+and the Rust XCAP HTTP transport (no crates). This is not 1:1
+parity with all of Python.
+
+
+
+## XCAP (RFC 4825, off by default)
+
+XCAP is used in IMS/SIP to keep contact lists (resource-lists),
+presence authorization rules (pres-rules) and user settings on a
+server, edited over HTTP/XML. The `xcap.py` module (equivalent
+`node/src/xcap.js`) is an XCAP client with an injected transport:
+an in-memory implementation for tests and HTTP (urllib in
+Python, built-in fetch in Node), with no new dependencies.
+Operations: get/put the contact list (resource-lists XML),
+get/put presence rules mapped onto friend+enabled from the book
+(allow only an active friend, a stranger rejected even with a
+server-side allow), ETag/If-Match with a 412 conflict reported as
+an error. The XCAP user address is also an ID type in the
+catalog: `xcap:armani@example.org`.
+
+Off by default: without deliberate configuration
+(`COMMUNICATOR_XCAP_URL` + `COMMUNICATOR_XCAP_USER` or client
+parameters) nothing is sent and there is no background
+synchronization; the XCAP server is only the one the user points
+to, and the contact list goes out only on an explicit put. Phone
+numbers and IDs never enter telemetry. Honestly: a real IMS/XCAP
+server is untested — tests run on an in-memory/fake transport.
+In Rust the XCAP client is not ported, only the `xcap:` ID type
+exists.
 
 ## OpenTelemetry telemetry (Python and JS, off by default)
 

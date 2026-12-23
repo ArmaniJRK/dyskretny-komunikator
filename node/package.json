@@ -1,0 +1,1 @@
+{"description":"Node.js port of the discreet voice communicator core (node: modules only, zero dependencies)","engines":{"node":">=18"},"exports":{".":"./src/index.js"},"license":"MIT","main":"src/index.js","name":"dyskretny-komunikator-node","scripts":{"start":"node src/main.js","test":"node --test"},"type":"module","version":"0.1.0"}

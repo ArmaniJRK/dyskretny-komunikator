@@ -12,6 +12,62 @@ połączenia przez odbiorcę.
 
 ## 2026-12-23
 
+- **Odwrotności tłumaczeń Node2py, Node2rust, Py2rust i Rust2py
+  oraz parzystość rdzenia** (`node/`, `rust/`, README):
+  audyt rdzenia w trzech językach i uzupełnienie braków —
+  katalog typów ID kompletny 41 typów w Node i Rust (dopisane
+  satelitarne satphone/iridium/globalstar/inmarsat/thuraya/
+  isn/esn/meid i IoT właściciela mqtt/coap/rtsp/onvif/modbus/
+  bacnet/upnp/telnet z tą samą walidacją co Python), klient
+  XCAP w Rust (`rust/src/xcap.rs`, transport pamięciowy,
+  pres-rules na friend+enabled; HTTP bez crates
+  nieprzeportowany), telemetria z białą listą w rdzeniu Node
+  (`node/src/telemetry.js`) i Rust (`rust/src/telemetry.rs`),
+  domyślnie wyłączona, bez treści/nazw/IP/ID. Tabele sześciu
+  kierunków tłumaczeń: Py2node, Node2py, Rust2node, Node2rust
+  w `node/README.md`, Py2rust i Rust2py w `rust/README.md`,
+  zbiorcza tabela w głównym README. Poza rdzeniem dalej
+  nieprzeportowane do Node/Rust: kryptografia sieciowa,
+  transport UDP/Tor/Redis, GUI, ASR, prawdziwe Fish/Piper,
+  audio/Opus, Przypał, eksporter OTLP. Testy: Node 51,
+  Rust 52 (`cargo test --offline`), Python i Przypał bez zmian.
+
+- **Node.js, reguła ID użytkownika, katalog typów ID i XCAP**
+  (`node/`, `communicator.py`, `xcap.py`, `rust/`): podstawowym
+  ID identyfikacji użytkownika jest adres sieciowy (MAC itd.),
+  jak kiedyś na pagerach bez numeru telefonu — konto i wpis
+  w książce działają bez telefonu. Numer telefonu zawsze
+  alternatywnie jako ID: własny (`id telefon +48...`) i wpisany
+  przy kontakcie w książce innego użytkownika
+  (`dodaj telefon <id> <numer>`, `--set-phone`), normalizacja
+  E.164, unikalność w książce, rozpoznawanie po numerze jak po
+  adresie, ale sam numer nie daje połączenia obcemu
+  (friend+enabled i akceptacja bez zmian), numer nigdy nie jest
+  wymagany, nie zastępuje adresu sieciowego i nie trafia do
+  telemetrii; stare książki z `network_id` phone:/msisdn:
+  migrują numer do pola telefonu. Katalog typów ID z walidacją
+  formatu każdego (`--list-id-types`, 41 typów w Pythonie):
+  pager capcode/RIC POCSAG, flex, twotone, aprs, meshtastic,
+  lora DevEUI, bluetooth, zigbee/thread EUI-64, nfc, rfid EPC,
+  radiowe sip/p25/mdc1200/fleetsync/nxdn/dmr, komórkowe
+  i satelitarne, IoT właściciela oraz xcap; kontakt po capcode
+  działa jak po MAC. Rdzeń komunikatora w Node.js w katalogu
+  `node/` (zero zależności, Node >= 18, `node --test`): książka,
+  reguła i katalog ID, sesja z audio po akceptacji, myśli,
+  kanał V2K/słuchawki, komendy CLI; tabele tłumaczeń Py2node
+  i Rust2node oraz lista przeportowane/nieprzeportowane
+  w `node/README.md`. Ta sama reguła i katalog ID w rdzeniu
+  Rust (`rust/src/network_id.rs`). XCAP (RFC 4825): klient
+  w Pythonie (`xcap.py`) i Node (`node/src/xcap.js`),
+  resource-lists i pres-rules mapowane na friend+enabled,
+  transport pamięciowy i HTTP bez nowych zależności, domyślnie
+  wyłączone, serwer tylko wskazany przez użytkownika, brak
+  synchronizacji w tle; prawdziwy serwer IMS/XCAP
+  nieprzetestowany, w Rust tylko typ ID `xcap:`. CI GitHub
+  i GitLab uruchamia też `node --test`. Testy:
+  `tests/test_user_id.py`, `tests/test_xcap.py`,
+  `node/test/`, `rust/tests/core.rs`.
+
 - **Piper TTS z modelem sklonowanego głosu** (`piper_tts.py`,
   `requirements-piper.txt`): lokalny backend syntezy myśli
   i `powiedz`, w którym modelem Pipera (`.onnx` + `.onnx.json`)
