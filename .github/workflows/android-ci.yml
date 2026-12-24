@@ -19,6 +19,14 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: android-actions/setup-android@v3
+      - name: Install Android NDK
+        run: sdkmanager "ndk;27.0.12077973"
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
       - uses: gradle/actions/setup-gradle@v4
       - name: Build Android debug APK
         run: |
