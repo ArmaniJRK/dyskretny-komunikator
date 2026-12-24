@@ -46,35 +46,23 @@ PAGE = """<!DOCTYPE html>
 <title>Komunikator</title>
 <link rel="icon" type="image/png" href="/icon.png">
 <style>
-body{font-family:sans-serif;margin:0;background:#101418;color:#e8eef2}
-header{padding:12px;background:#182028;position:sticky;top:0}
-h1{font-size:20px;margin:0}
-#status{margin-top:6px;font-size:15px}
-.ringing{color:#ffd54f;font-weight:bold}
-.connected{color:#7ee787;font-weight:bold}
-section{padding:12px}
-button{font-size:17px;padding:14px 10px;margin:4px;border:0;border-radius:10px;
- background:#26313c;color:#e8eef2;min-width:44%}
-button:active{background:#35506b}
-button:disabled{opacity:.35}
-.big{width:100%;padding:18px;font-size:19px}
-.call{background:#1d5c2e}.danger{background:#7a1f1f}.warn{background:#6b5510}
-.user{display:flex;justify-content:space-between;align-items:center;
- padding:10px;margin:6px 0;background:#182028;border-radius:10px}
-.user button{min-width:0;padding:10px 16px}
-.meta{font-size:13px;color:#9fb2c1}
-input{width:100%;box-sizing:border-box;font-size:17px;padding:14px;
- border-radius:10px;border:1px solid #35506b;background:#0b0f13;color:#e8eef2}
-#log{white-space:pre-wrap;font-size:14px;color:#b9c9d6}
-#chat{display:flex;flex-direction:column;gap:6px;max-height:50vh;
- overflow-y:auto;padding:4px 0}
-.msg{max-width:85%;padding:10px 12px;border-radius:14px;
- background:#182028;align-self:flex-start;white-space:pre-wrap;
- word-break:break-word}
-.msg.out{align-self:flex-end;background:#1d5c2e}
-.msg .meta{display:block;margin-top:4px}
+:root{color-scheme:dark;--panel:#131e2d;--line:#293b50;--text:#e7eef7;--muted:#91a5bb;--accent:#4f9cf9}
+*{box-sizing:border-box}body{font-family:Inter,system-ui,sans-serif;margin:0;background:radial-gradient(ellipse at top,#17283c,#0b1220 60%);color:var(--text);min-height:100vh}
+header{padding:16px 20px;background:#111c2bd9;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5;backdrop-filter:blur(14px)}h1{font-size:21px;margin:0;font-weight:750}h2{font-size:16px;margin:0 0 12px}#status{margin-top:7px;font-size:13px;color:var(--muted)}
+section{padding:14px 18px;margin:10px auto;max-width:980px;background:#111c2bdb;border:1px solid var(--line);border-radius:16px;box-shadow:0 10px 28px #0002}
+button{font:600 14px system-ui;padding:11px 15px;margin:4px;border:1px solid #354b63;border-radius:11px;background:#1b2a3c;color:var(--text);min-width:110px;cursor:pointer;transition:.15s}button:hover{background:#263b53;border-color:#58799c}button:active{transform:translateY(1px)}button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}button:disabled{opacity:.35;cursor:not-allowed}
+.big{width:100%;padding:13px;font-size:15px}.call{background:#155b48;border-color:#237d65}.danger{background:#622d38;border-color:#8c3d4d}.warn{background:#5b481e;border-color:#81652a}
+.user{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px;margin:7px 0;background:var(--panel);border:1px solid var(--line);border-radius:12px;flex-wrap:wrap}.user button{min-width:0;padding:9px 13px}.meta{font-size:12px;color:var(--muted)}
+input{width:100%;font:inherit;font-size:15px;padding:12px 14px;border-radius:11px;border:1px solid var(--line);background:#0b1421;color:var(--text);margin:5px 0}#log{white-space:pre-wrap;font-size:13px;color:#b9c9d6;margin-top:8px}#chat{display:flex;flex-direction:column;gap:7px;max-height:50vh;overflow-y:auto;padding:5px 0}.msg{max-width:85%;padding:10px 13px;border-radius:14px;background:#1a2a3d;align-self:flex-start;white-space:pre-wrap;word-break:break-word}.msg.out{align-self:flex-end;background:#155b48}.msg .meta{display:block;margin-top:4px}
+#diag-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:9px}.metric{padding:12px;background:var(--panel);border:1px solid var(--line);border-radius:12px}.metric .value{font-size:21px;font-weight:750;margin-top:5px;font-variant-numeric:tabular-nums}.diag-row{display:flex;justify-content:space-between;gap:12px;padding:8px 2px;border-bottom:1px solid var(--line);font-size:13px}.state-pill{border-radius:99px;padding:4px 9px;background:#293b50;color:#c5d5e5;font-size:11px;font-weight:700}
+@media(max-width:600px){section{margin:8px 9px;padding:12px;border-radius:13px}header{padding:13px 15px}button{min-width:calc(50% - 12px)}.big{min-width:100%}.user button{min-width:0}}
 </style></head><body>
 <header><h1>📞 Komunikator</h1><div id="status">Ładowanie…</div></header>
+<section id="diagnostics">
+<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px"><h2 style="margin:0">📶 Jakość połączenia</h2><span id="diag-state" class="state-pill">Brak pomiaru</span></div>
+<div id="diag-grid"><div class="metric"><div class="meta">RTT</div><div class="value" id="diag-rtt">—</div></div><div class="metric"><div class="meta">Jitter</div><div class="value" id="diag-jitter">—</div></div><div class="metric"><div class="meta">Utracone pakiety</div><div class="value" id="diag-loss">—</div></div><div class="metric"><div class="meta">Bitrate audio</div><div class="value" id="diag-bitrate">—</div></div></div>
+<div class="diag-row"><span>Kodek</span><b id="diag-codec">—</b></div><div class="diag-row"><span>Trasa</span><b id="diag-route">—</b></div><div class="diag-row"><span>ICE / DTLS</span><b id="diag-security">—</b></div><div class="diag-row"><span>Mikrofon · odbiór · wysyłanie · odtwarzanie</span><b id="diag-audio">—</b></div><div class="meta" id="diag-note" style="margin-top:8px">Dane pojawią się po uruchomieniu WebRTC. Brak danych nie jest pokazywany jako zero.</div>
+</section>
 <section>
 <button id="btn-accept" class="call" onclick="act('accept')">✅ Odbierz</button>
 <button id="btn-reject" class="danger" onclick="act('reject')">🚫 Odrzuć</button>
@@ -158,7 +146,24 @@ async function rttEnter(){const i=document.getElementById('rtt');
 async function sendCmd(){const i=document.getElementById('cmd');
   const s=await api('/api/command',{text:i.value}); i.value='';
   if(s.message)log(s.message); refresh(s);}
+function metric(id,value,unit){document.getElementById(id).textContent=value===null||value===undefined?'—':value+(unit||'');}
+function updateDiagnostics(s){
+ const w=s.webrtc||{},a=s.audio_io||{};
+ document.getElementById('diag-state').textContent=(w.transport||'off')+' · '+(w.state||'idle');
+ metric('diag-rtt',w.rtt_ms,' ms');metric('diag-jitter',w.jitter_ms,' ms');
+ const lost=w.packets_lost,recv=w.packets_received;
+ metric('diag-loss',lost===undefined||lost===null?null:(recv>0?(100*lost/(lost+recv)).toFixed(2):lost),'%');
+ const bi=w.bitrate_in_bps,bo=w.bitrate_out_bps;
+ metric('diag-bitrate',bi===undefined&&bo===undefined?null:Math.round(((bi||0)+(bo||0))/1000),' kb/s');
+ document.getElementById('diag-codec').textContent=w.codec||'—';
+ document.getElementById('diag-route').textContent=w.route||'—';
+ document.getElementById('diag-security').textContent=(w.ice_state||'—')+' / '+(w.dtls_state||'—');
+ const yes=v=>v?'✓':'—';
+ document.getElementById('diag-audio').textContent='Mic '+yes(a.microphone)+' · RX '+yes(a.receiving)+' · TX '+yes(a.sending)+' · audio '+yes(a.playback);
+ document.getElementById('diag-note').textContent=w.error||(w.transport!=='webrtc'?'Aktywny transport: '+(w.transport||'brak')+'. Szczegółowe RTCStats wymagają WebRTC.':(w.metrics_available===false?'Backend nie udostępnia pełnych statystyk RTC.':'Pomiary RTCStats odświeżane automatycznie. Brak danych nie jest zerem.'));
+}
 function refresh(s){
+  updateDiagnostics(s);
   const st=document.getElementById('status');
   st.textContent=s.status_text;
   st.className=s.call_state==='ringing'?'ringing':
@@ -744,6 +749,14 @@ class GuiBackend:
                                      and session.transmitting.is_set()),
                 "audio_allowed": bool(session
                                       and session.call.audio_allowed),
+                "webrtc": (session.webrtc_status() if session else
+                           {"transport": "off", "state": "idle"}),
+                "audio_io": {
+                    "microphone": bool(session and session.transmitting.is_set()),
+                    "sending": bool(session and session.call.audio_allowed and session.transmitting.is_set()),
+                    "receiving": bool(session and session.call.audio_allowed and session.webrtc is not None and session.webrtc.state == "connected"),
+                    "playback": bool(session and session.voice_router.channel(session.voice_router.preferred).enabled),
+                },
                 "voice_delivery": (
                     {"channel": session.voice_router.preferred,
                      "enabled": session.voice_router.channel(

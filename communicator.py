@@ -3456,10 +3456,11 @@ class Communicator:
         if self.webrtc is None:
             return {"transport": "webrtc", "state": "idle",
                     "available": None}
-        return {"transport": "webrtc",
-                "state": self.webrtc.state,
-                "available": self.webrtc.available,
-                "reason": self.webrtc.unavailable_reason}
+        status = {"transport": "webrtc", "state": self.webrtc.state,
+                  "available": self.webrtc.available,
+                  "reason": self.webrtc.unavailable_reason}
+        status.update(self.webrtc.stats())
+        return status
 
     def _sender_consent_command(self, parsed: ParsedCommand) -> None:
         if parsed.argument == "on":
