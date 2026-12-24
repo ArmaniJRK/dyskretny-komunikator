@@ -52,7 +52,7 @@ class GuiBackendTests(unittest.TestCase):
         self.assertEqual(state["mic_gain"], 1.25)
         self.assertEqual(state["output_volume"], 0.6)
         self.assertEqual(state["vad_threshold"], 750)
-        self.assertIn("dozwolonym zakresie", self.backend.set_audio_settings({"mic_gain": 9}))
+        self.assertIn("Nieprawidłowe ustawienia audio", self.backend.set_audio_settings({"mic_gain": 9}))
         self.assertEqual(self.backend.mic_gain, 1.25)
 
     def test_state_exposes_diagnostic_payload_even_without_call(self):
