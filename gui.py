@@ -55,7 +55,7 @@ button{font:600 14px system-ui;padding:11px 15px;margin:4px;border:1px solid #35
 .big{width:100%;padding:13px;font-size:15px}.call{background:#155b48;border-color:#237d65}.danger{background:#622d38;border-color:#8c3d4d}.warn{background:#5b481e;border-color:#81652a}
 .user{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px;margin:7px 0;background:var(--panel);border:1px solid var(--line);border-radius:12px;flex-wrap:wrap}.user button{min-width:0;padding:9px 13px}.meta{font-size:12px;color:var(--muted)}
 input{width:100%;font:inherit;font-size:15px;padding:12px 14px;border-radius:11px;border:1px solid var(--line);background:#0b1421;color:var(--text);margin:5px 0}#log{white-space:pre-wrap;font-size:13px;color:#b9c9d6;margin-top:8px}#chat{display:flex;flex-direction:column;gap:7px;max-height:50vh;overflow-y:auto;padding:5px 0}.msg{max-width:85%;padding:10px 13px;border-radius:14px;background:#1a2a3d;align-self:flex-start;white-space:pre-wrap;word-break:break-word}.msg.out{align-self:flex-end;background:#155b48}.msg .meta{display:block;margin-top:4px}
-#diag-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:9px}.metric{padding:12px;background:var(--panel);border:1px solid var(--line);border-radius:12px}.slider-row{padding:9px 2px}.slider-row label{display:flex;justify-content:space-between;font-size:13px;color:var(--muted)}input[type=range]{accent-color:var(--accent);padding:0;margin:12px 0;cursor:pointer}.metric .value{font-size:21px;font-weight:750;margin-top:5px;font-variant-numeric:tabular-nums}.diag-row{display:flex;justify-content:space-between;gap:12px;padding:8px 2px;border-bottom:1px solid var(--line);font-size:13px}.state-pill{border-radius:99px;padding:4px 9px;background:#293b50;color:#c5d5e5;font-size:11px;font-weight:700}
+#contact-menu button{min-width:0}#diag-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:9px}.metric{padding:12px;background:var(--panel);border:1px solid var(--line);border-radius:12px}.slider-row{padding:9px 2px}.slider-row label{display:flex;justify-content:space-between;font-size:13px;color:var(--muted)}input[type=range]{accent-color:var(--accent);padding:0;margin:12px 0;cursor:pointer}.metric .value{font-size:21px;font-weight:750;margin-top:5px;font-variant-numeric:tabular-nums}.diag-row{display:flex;justify-content:space-between;gap:12px;padding:8px 2px;border-bottom:1px solid var(--line);font-size:13px}.state-pill{border-radius:99px;padding:4px 9px;background:#293b50;color:#c5d5e5;font-size:11px;font-weight:700}
 @media(max-width:600px){section{margin:8px 9px;padding:12px;border-radius:13px}header{padding:13px 15px}button{min-width:calc(50% - 12px)}.big{min-width:100%}.user button{min-width:0}}
 </style></head><body>
 <header><h1>📞 Komunikator</h1><div id="status">Ładowanie…</div></header>
@@ -141,6 +141,18 @@ async function sendMsg(){const i=document.getElementById('msg');
 async function chatWith(id){const s=await api('/api/action',
   {action:'chat',user_id:id}); if(s.message)log(s.message); refresh(s);
   document.getElementById('msg').focus();}
+function closeContactMenu(){const m=document.getElementById('contact-menu');if(m)m.remove();}
+function showContactMenu(event,u){
+  event.preventDefault();closeContactMenu();
+  const menu=document.createElement('div');menu.id='contact-menu';
+  menu.style.cssText='position:fixed;z-index:20;left:'+Math.max(8,Math.min(event.clientX,innerWidth-190))+'px;top:'+Math.max(8,Math.min(event.clientY,innerHeight-130))+'px;background:#17283b;border:1px solid #49617b;border-radius:12px;padding:7px;min-width:175px;box-shadow:0 12px 32px #0009';
+  const add=(label,fn,disabled)=>{const b=document.createElement('button');b.textContent=label;b.style.cssText='display:block;width:100%;text-align:left;margin:2px 0;min-width:0';b.disabled=!!disabled;b.onclick=()=>{closeContactMenu();fn();};menu.appendChild(b);};
+  add('📞 Połącz',()=>call(u.id),!u.can_connect);
+  add('💬 Napisz',()=>chatWith(u.id),!u.can_connect);
+  add('Kopiuj ID',()=>{if(navigator.clipboard)navigator.clipboard.writeText(u.id);},false);
+  document.body.appendChild(menu);
+}
+document.addEventListener('click',e=>{if(!e.target.closest('#contact-menu'))closeContactMenu();});
 let rttTimer=null;
 async function rttInput(){const i=document.getElementById('rtt');
   clearTimeout(rttTimer);
@@ -232,6 +244,7 @@ function refresh(s){
   const box=document.getElementById('users'); box.innerHTML='';
   for(const u of s.users){
     const d=document.createElement('div'); d.className='user';
+    d.addEventListener('contextmenu',e=>showContactMenu(e,u));
     const left=document.createElement('div');
     left.innerHTML='<b></b> <span class="meta"></span>';
     left.querySelector('b').textContent=
@@ -246,6 +259,7 @@ function refresh(s){
       w.textContent='💬 Napisz'; w.onclick=()=>chatWith(u.id);
       d.appendChild(w);
     }
+    const more=document.createElement('button');more.textContent='⋯';more.setAttribute('aria-label','Menu kontaktu');more.onclick=e=>showContactMenu({preventDefault:()=>{},clientX:e.clientX,clientY:e.clientY},u);d.appendChild(more);
     box.appendChild(d);
   }
 }
