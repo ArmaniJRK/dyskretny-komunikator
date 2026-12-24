@@ -1,0 +1,5 @@
+//! Publiczne API RDZA: źródła .rdza używają składni Rust.
+//! Ten plik jest demonstracyjnym modułem RDZA do kompilacji przez rdzac.
+pub const RDZA_SOURCE_EXTENSION: &str = "rdza";
+pub const RDZA_COMPILER_NAME: &str = "rdzac";
+pub const RDZA_SYNTAX_BASE: &str = "rust";
