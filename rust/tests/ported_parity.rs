@@ -70,3 +70,34 @@ fn tor_packet_framing_round_trips_over_tcp() {
     assert_eq!(recv_packet(&mut client).unwrap(),Some(b"world".to_vec()));
     server.join().unwrap();
 }
+
+use dyskretny_komunikator::address_book::{AddressBook,Relation,User};
+use dyskretny_komunikator::offline_heartbeat::*;
+#[test]
+fn offline_heartbeat_is_ephemeral_consent_gated_and_never_queued() {
+    let me=User::new("me","Me",Relation::SelfUser);
+    let mut book=AddressBook::new(me);
+    book.add_user(User::new("friend","Friend",Relation::Friend)).unwrap();
+    let pos=Position::new(51.5,-0.1).unwrap();
+    let mut sent=0;
+    let mut link=CallbackDirectLink::new("wifi-direct",Some(|_:&EphemeralHeartbeat| {sent+=1;Ok(())}));
+    assert_eq!(send_heartbeat_once(&book,"friend",pos,&mut link,false,100.0),Err(HeartbeatError::ConsentRequired));
+    assert_eq!(link.attempts(),0);
+    let beat=send_heartbeat_once(&book,"friend",pos,&mut link,true,100.0).unwrap();
+    assert_eq!(beat.protocol,"0.35");
+    assert!(beat.is_fresh(110.0,HEARTBEAT_TTL_SECONDS));
+    assert!(!beat.is_fresh(131.0,HEARTBEAT_TTL_SECONDS));
+    assert_eq!(sent,1);
+    let mut no_link=CallbackDirectLink::new("bluetooth-le",None::<fn(&EphemeralHeartbeat)->Result<(),String>>);
+    assert_eq!(send_heartbeat_once(&book,"friend",pos,&mut no_link,true,100.0),Err(HeartbeatError::LinkUnavailable));
+    assert_eq!(no_link.attempts(),0);
+}
+#[test]
+fn offline_heartbeat_geometry_matches_haversine_and_bearing_rules() {
+    let a=Position::new(0.0,0.0).unwrap();
+    let b=Position::new(0.0,1.0).unwrap();
+    assert!((distance_m(a,b)-111_194.9).abs()<2.0);
+    assert!((bearing_deg(a,b)-90.0).abs()<0.001);
+    assert!((stereo_pan(90.0,0.0)-1.0).abs()<0.001);
+    assert!(Position::new(91.0,0.0).is_err());
+}
