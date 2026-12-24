@@ -1,36 +1,37 @@
-image: python:3.12
+stages:
+  - test
+
+default:
+  interruptible: true
 
 testy:
   stage: test
+  image: python:3.12
+  before_script:
+    - python -m pip install --disable-pip-version-check "cryptography>=42"
   script:
-    # Testy potrzebuja tylko cryptography; sounddevice (audio) jest
-    # importowane leniwie i nie jest potrzebne w CI.
-    - pip install "cryptography>=42"
-    - python -m unittest discover -s tests -v
-    - cd przypal && python -m unittest discover -s tests -v
+    - sh scripts/test-python.sh
 
 testy-node:
   stage: test
   image: node:20
   script:
-    # Rdzen Node.js: zero zaleznosci, testy wbudowanym runnerem.
-    - cd node && node --test
+    - sh scripts/test-node.sh
 
 testy-rust:
   stage: test
   image: rust:1.75
   script:
-    # Port Rust: tylko biblioteka standardowa, testy offline.
-    - cd rust && cargo test --offline
+    - sh scripts/test-rust.sh
 
 testy-kotlin:
   stage: test
   image: eclipse-temurin:17-jdk
-  script:
-    # Rdzen Kotlin: zero zaleznosci, kompilacja samym kotlinc
-    # (wersja przypieta jak w GitHub Actions).
-    - apt-get update -qq && apt-get install -y -qq curl unzip
-    - curl -sL -o /tmp/kotlin.zip https://github.com/JetBrains/kotlin/releases/download/v2.0.21/kotlin-compiler-2.0.21.zip
+  before_script:
+    - apt-get update -qq
+    - apt-get install -y -qq --no-install-recommends curl unzip
+    - curl --fail --location --retry 3 --retry-all-errors --silent --show-error -o /tmp/kotlin.zip https://github.com/JetBrains/kotlin/releases/download/v2.0.21/kotlin-compiler-2.0.21.zip
     - unzip -q /tmp/kotlin.zip -d /tmp
     - export PATH="/tmp/kotlinc/bin:$PATH"
-    - cd kotlin && bash run-tests.sh
+  script:
+    - sh scripts/test-kotlin.sh
