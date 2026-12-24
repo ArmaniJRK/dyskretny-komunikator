@@ -204,6 +204,38 @@ class MainActivity : Activity() {
                 this.text = text
                 setOnClickListener { action() }
             }
+        fun transportInfo(spinner: Spinner): TextView {
+            val info = TextView(this).apply {
+                textSize = 12f
+                setTextColor(0xFF78917F.toInt())
+                setPadding(0, 0, 0, 14)
+            }
+            fun refresh() {
+                val type = IdTypes.ALL.getOrElse(spinner.selectedItemPosition) {
+                    IdTypes.ALL.first()
+                }
+                info.text = IdTransportCatalog.describe(type)
+            }
+            spinner.onItemSelectedListener =
+                object : android.widget.AdapterView.OnItemSelectedListener {
+                    override fun onItemSelected(
+                        parent: android.widget.AdapterView<*>?,
+                        view: View?,
+                        position: Int,
+                        id: Long,
+                    ) {
+                        refresh()
+                    }
+
+                    override fun onNothingSelected(
+                        parent: android.widget.AdapterView<*>?,
+                    ) {
+                        info.text = ""
+                    }
+                }
+            refresh()
+            return info
+        }
         fun switch(text: String, action: (Boolean) -> Unit): Switch =
             Switch(this).apply {
                 this.text = text
@@ -276,6 +308,7 @@ class MainActivity : Activity() {
         root.addView(relationSpinner)
         root.addView(friendNetworkId)
         root.addView(friendIdTypeSpinner)
+        root.addView(transportInfo(friendIdTypeSpinner))
         root.addView(friendPhone)
         root.addView(friendHost)
         root.addView(friendPort)
@@ -366,6 +399,7 @@ root.addView(label("Ja i sieć"))
         root.addView(selfNameField)
         root.addView(selfNetworkField)
         root.addView(selfIdTypeSpinner)
+        root.addView(transportInfo(selfIdTypeSpinner))
         val selfPassphrase = field("moj sekret pary (generuj, pokaz w QR)", password = true)
         root.addView(listenPortField)
         root.addView(selfPassphrase)
