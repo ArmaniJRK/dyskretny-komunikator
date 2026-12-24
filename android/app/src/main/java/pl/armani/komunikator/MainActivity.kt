@@ -1,9 +1,12 @@
 package pl.armani.komunikator
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.widget.ImageView
 import android.app.AlertDialog
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.MediaPlayer
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Build
@@ -41,6 +44,7 @@ import pl.armani.komunikator.core.User
 import pl.armani.komunikator.core.V2KChannel
 import pl.armani.komunikator.core.VoiceDeliveryRouter
 import pl.armani.komunikator.core.relationLabelPl
+import java.io.File
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.util.Locale
@@ -86,6 +90,8 @@ class MainActivity : Activity() {
     // Jedna bramka zgody nadawcy dla sesji i chatbota właściciela.
     private val consent = SenderConsent()
     private var chatbot: Chatbot? = null
+    private val chatbotExecutor = Executors.newSingleThreadExecutor()
+    private val chatbotTranscript = StringBuilder()
 
     private val callLock = Any()
     private val sessions = mutableMapOf<String, Session>()
@@ -108,6 +114,8 @@ class MainActivity : Activity() {
     private var mediaSession: MediaSession? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private val fishAudio = FishAudioTts()
+    private var fishPlayer: MediaPlayer? = null
 
     // Widoki (budowane programowo, bez layoutów XML).
     private lateinit var statusView: TextView
@@ -170,7 +178,11 @@ class MainActivity : Activity() {
         mediaSession?.isActive = false
         mediaSession?.release()
         tts?.shutdown()
+        fishAudio.clear()
+        fishPlayer?.release()
+        fishPlayer = null
         controlExecutor.shutdownNow()
+        chatbotExecutor.shutdownNow()
         super.onDestroy()
     }
 
@@ -181,16 +193,25 @@ class MainActivity : Activity() {
     private fun buildUi(): ScrollView {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(32, 32, 32, 32)
+            setPadding(uiDp(20), uiDp(18), uiDp(20), uiDp(28))
+            setBackgroundColor(Color.rgb(8, 24, 20))
         }
         fun label(text: String): TextView = TextView(this).apply {
             this.text = text
-            textSize = 18f
-            setPadding(0, 28, 0, 8)
+            tag = "section"
+            textSize = 15f
+            setTextColor(Color.rgb(115, 224, 169))
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setPadding(0, uiDp(26), 0, uiDp(10))
         }
         fun field(hint: String, password: Boolean = false): EditText =
             EditText(this).apply {
                 this.hint = hint
+                textSize = 15f
+                setTextColor(Color.rgb(238, 248, 242))
+                setHintTextColor(Color.rgb(129, 157, 143))
+                setPadding(uiDp(14), uiDp(12), uiDp(14), uiDp(12))
+                background = uiShape(Color.rgb(19, 43, 35), Color.rgb(48, 91, 69))
                 if (password) {
                     inputType = InputType.TYPE_CLASS_TEXT or
                         InputType.TYPE_TEXT_VARIATION_PASSWORD
@@ -203,6 +224,17 @@ class MainActivity : Activity() {
         fun button(text: String, action: () -> Unit): Button =
             Button(this).apply {
                 this.text = text
+                isAllCaps = false
+                textSize = 14f
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+                setTextColor(Color.rgb(5, 35, 24))
+                background = uiShape(Color.rgb(91, 220, 145))
+                minHeight = uiDp(48)
+                setPadding(uiDp(16), uiDp(10), uiDp(16), uiDp(10))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { setMargins(0, uiDp(4), 0, uiDp(4)) }
                 setOnClickListener { action() }
             }
         fun transportInfo(spinner: Spinner): TextView {
@@ -244,12 +276,35 @@ class MainActivity : Activity() {
             }
 
         root.addView(TextView(this).apply {
-            text = "Dyskretny komunikator"
-            textSize = 24f
+            text = "DYSKRETNY"
+            tag = "brand"
+            textSize = 27f
+            letterSpacing = 0.06f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setTextColor(Color.rgb(229, 250, 237))
+            setPadding(0, uiDp(8), 0, uiDp(2))
         })
-        statusView = TextView(this)
+        root.addView(TextView(this).apply {
+            text = "KOMUNIKATOR  •  PRYWATNE POŁĄCZENIA"
+            textSize = 10f
+            letterSpacing = 0.12f
+            setTextColor(Color.rgb(111, 190, 145))
+            setPadding(0, 0, 0, uiDp(18))
+        })
+        statusView = TextView(this).apply {
+            textSize = 13f
+            setTextColor(Color.rgb(221, 241, 228))
+            setPadding(uiDp(16), uiDp(14), uiDp(16), uiDp(14))
+            background = uiShape(Color.rgb(19, 48, 37), Color.rgb(54, 105, 75))
+        }
         root.addView(statusView)
-        incomingView = TextView(this).apply { textSize = 20f }
+        incomingView = TextView(this).apply {
+            textSize = 18f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setTextColor(Color.rgb(169, 255, 197))
+            setPadding(uiDp(14), uiDp(12), uiDp(14), uiDp(12))
+            background = uiShape(Color.rgb(35, 75, 48), Color.rgb(91, 220, 145))
+        }
         root.addView(incomingView)
 
         root.addView(label("Połączenie (tylko znajomy, audio po akceptacji)"))
@@ -484,6 +539,41 @@ root.addView(label("Ja i sieć"))
         chatbotAnswerView = TextView(this)
         root.addView(chatbotAnswerView)
 
+        root.addView(label("Fish Audio — głos Jarvisa (próbka tylko w sesji)"))
+        root.addView(TextView(this).apply {
+            text = "Przeczytaj na głos ten tekst podczas nagrania (maks. 120 s):\n\n" +
+                fishAudio.promptFor(book.selfUser.displayName ?: book.selfUser.id) +
+                "\n\nPróbka pozostaje w RAM i jest kasowana po restarcie aplikacji lub zmianie profilu."
+        })
+        val fishKeyField = field("klucz API Fish Audio", password = true)
+        val fishConsent = CheckBox(this).apply {
+            text = "Zgadzam się wysłać próbkę głosu do Fish Audio w celu syntezy mowy"
+            setTextColor(Color.rgb(220, 239, 226))
+        }
+        root.addView(fishKeyField)
+        root.addView(fishConsent)
+        root.addView(button("Zapisz ustawienia Fish Audio (tylko w pamięci)") {
+            fishAudio.configure(fishKeyField.text.toString(), fishConsent.isChecked)
+            log(if (fishConsent.isChecked) "Fish Audio: zgoda aktywna. Próbka nie została jeszcze wysłana." else "Fish Audio: brak zgody; próbka/ustawienia sesji wyczyszczone.")
+        })
+        root.addView(button("NAGRAJ GŁOS (maks. 120 s)") {
+            if (!fishConsent.isChecked) {
+                AlertDialog.Builder(this).setTitle("Wymagana zgoda")
+                    .setMessage("Zaznacz zgodę na wysłanie próbki do Fish Audio. Nagranie pozostanie lokalnie w RAM do syntezy.")
+                    .setPositiveButton("OK", null).show()
+            } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                requestNeededPermissions()
+                log("Przyznaj dostęp do mikrofonu i ponów nagranie.")
+            } else {
+                fishAudio.configure(fishKeyField.text.toString(), true)
+                log("Czytaj wyświetlony tekst. Nagrywanie zakończy się po 120 sekundach lub po naciśnięciu STOP.")
+                fishAudio.startRecording(book.selfUser.displayName ?: book.selfUser.id) { ok, message ->
+                    runOnUiThread { log("Fish Audio: $message") }
+                }
+            }
+        })
+        root.addView(button("STOP — zakończ nagrywanie") { fishAudio.stopRecording() })
+
         root.addView(label("Audio, PTT i kanał odbiorcy"))
         root.addView(switch(
             "klawisze głośności jako PTT (wyłączone = normalna głośność)",
@@ -542,7 +632,64 @@ root.addView(label("Ja i sieć"))
         root.addView(label("Dziennik"))
         logView = TextView(this)
         root.addView(logView)
-        return ScrollView(this).apply { addView(root) }
+        styleUiTree(root)
+        window.statusBarColor = Color.rgb(8, 24, 20)
+        window.navigationBarColor = Color.rgb(8, 24, 20)
+        return ScrollView(this).apply {
+            setBackgroundColor(Color.rgb(8, 24, 20))
+            isFillViewport = true
+            addView(root)
+        }
+    }
+
+    private fun uiDp(value: Int): Int =
+        (value * resources.displayMetrics.density).toInt()
+
+    private fun uiShape(fill: Int, stroke: Int = Color.TRANSPARENT): GradientDrawable =
+        GradientDrawable().apply {
+            setColor(fill)
+            cornerRadius = uiDp(16).toFloat()
+            if (stroke != Color.TRANSPARENT) setStroke(uiDp(1), stroke)
+        }
+
+    private fun styleUiTree(view: View) {
+        when (view) {
+            is Switch -> {
+                view.setTextColor(Color.rgb(220, 239, 226))
+                view.thumbTintList = android.content.res.ColorStateList.valueOf(Color.rgb(91, 220, 145))
+                view.trackTintList = android.content.res.ColorStateList.valueOf(Color.rgb(62, 105, 80))
+            }
+            is CheckBox -> view.setTextColor(Color.rgb(220, 239, 226))
+            is Button -> {
+                view.isAllCaps = false
+                view.textSize = 14f
+                view.typeface = android.graphics.Typeface.DEFAULT_BOLD
+                view.setTextColor(Color.rgb(5, 35, 24))
+                view.background = uiShape(
+                    if (view === pttButton) Color.rgb(125, 245, 169)
+                    else Color.rgb(91, 220, 145),
+                )
+                view.minHeight = uiDp(48)
+                view.setPadding(uiDp(14), uiDp(8), uiDp(14), uiDp(8))
+            }
+            is EditText -> {
+                view.setTextColor(Color.rgb(238, 248, 242))
+                view.setHintTextColor(Color.rgb(129, 157, 143))
+                view.background = uiShape(Color.rgb(19, 43, 35), Color.rgb(48, 91, 69))
+            }
+            is Spinner -> view.background = uiShape(Color.rgb(19, 43, 35), Color.rgb(48, 91, 69))
+            is TextView -> {
+                if (view.tag != "section" && view.tag != "brand" &&
+                    view !== statusView && view !== incomingView
+                ) {
+                    view.setTextColor(Color.rgb(218, 235, 224))
+                    if (view.textSize < 13f) view.textSize = 13f
+                }
+            }
+        }
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) styleUiTree(view.getChildAt(i))
+        }
     }
 
     private var rttSwitch: Switch? = null
@@ -627,6 +774,9 @@ root.addView(label("Ja i sieć"))
                     setOnClickListener { removeContact(user.id) }
                 })
                 row.addView(buttons)
+                row.background = uiShape(Color.rgb(16, 39, 31), Color.rgb(38, 77, 57))
+                row.setPadding(uiDp(12), uiDp(10), uiDp(12), uiDp(10))
+                styleUiTree(row)
                 bookListView.addView(row)
             }
         }
@@ -820,6 +970,8 @@ root.addView(label("Ja i sieć"))
                 log("Zmień dane po rozłączeniu bieżącego połączenia.")
                 return
             }
+            val oldSelfId = book.selfUser.id
+            val oldSelfName = book.selfUser.displayName
             try {
                 val newSelf = User(
                     id = id.trim(),
@@ -836,6 +988,10 @@ root.addView(label("Ja i sieć"))
                     newSelf, users,
                 )
                 replaceBook(rebuilt)
+                if (oldSelfId != newSelf.id || oldSelfName != newSelf.displayName) {
+                    fishAudio.clear()
+                    log("Zmiana profilu: próbka i klucz Fish Audio wyczyszczone z pamięci.")
+                }
                 listenPort.trim().toIntOrNull()?.let {
                     require(it in 1..65535) { "Port nasłuchu poza zakresem." }
                     settings.listenPort = it
@@ -1617,6 +1773,7 @@ root.addView(label("Ja i sieć"))
             }
         } else {
             bot.disable()
+            chatbotTranscript.clear()
             chatbotAnswerView.text = ""
             log("chatbot wylacz. Historia rozmowy z botem wyczyszczona.")
         }
@@ -1634,25 +1791,52 @@ root.addView(label("Ja i sieć"))
             log("Chatbot: ${error.message}")
             return
         }
-        chatbotAnswerView.text = "[Chatbot (bot, nie człowiek)] myśli…"
-        Thread {
+        chatbotTranscript.append("Ty: ").append(text.trim()).append("\n")
+        chatbotAnswerView.text = chatbotTranscript.toString() +
+            "\n[Chatbot (bot, nie człowiek)] myśli…"
+        chatbotExecutor.execute {
             try {
                 val reply = bot.ask(text, token)
+                val replyText = reply.displayText()
+                if (fishAudio.isConfigured && replyText.isNotBlank()) {
+                    try {
+                        val audioBytes = fishAudio.synthesizeMp3(replyText)
+                        val audioFile = File(cacheDir, "fish-audio-session.mp3")
+                        audioFile.writeBytes(audioBytes)
+                        runOnUiThread { playFishAudio(audioFile) }
+                    } catch (voiceError: Exception) {
+                        log("Fish Audio niedostępne: ${voiceError.message ?: voiceError.javaClass.simpleName}; odpowiedź pozostaje tekstowa.")
+                    }
+                }
                 runOnUiThread {
-                    chatbotAnswerView.text = reply.displayText()
+                    chatbotTranscript.append(replyText).append("\n\n")
+                    chatbotAnswerView.text = chatbotTranscript.toString()
                 }
                 log("Ja -> chatbot (bot): $text")
             } catch (error: Exception) {
                 runOnUiThread {
-                    chatbotAnswerView.text =
-                        "[Chatbot (bot, nie człowiek)] ${error.message}"
+                    chatbotTranscript.append("[Błąd chatbota] ")
+                        .append(error.message ?: "Nieznany błąd")
+                        .append("\n\n")
+                    chatbotAnswerView.text = chatbotTranscript.toString()
                 }
             }
-            refreshStatus()
-        }.apply {
-            name = "komunikator-chatbot"
-            isDaemon = true
-            start()
+            handler.post { refreshStatus() }
+        }
+    }
+
+    private fun playFishAudio(file: File) {
+        try {
+            fishPlayer?.release()
+            fishPlayer = MediaPlayer().apply {
+                setDataSource(file.absolutePath)
+                setOnPreparedListener { it.start() }
+                setOnCompletionListener { player -> player.release(); if (fishPlayer === player) fishPlayer = null }
+                setOnErrorListener { player, _, _ -> player.release(); if (fishPlayer === player) fishPlayer = null; true }
+                prepareAsync()
+            }
+        } catch (e: Exception) {
+            log("Nie można odtworzyć głosu Fish Audio (${e.javaClass.simpleName}).")
         }
     }
 
