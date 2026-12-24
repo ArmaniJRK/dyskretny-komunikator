@@ -1,0 +1,4 @@
+//! Źródłowy opis mostka Android w formacie RDZA.
+//! Implementacja JNI pozostaje w android_ffi.rs jako punkt wejścia Cargo.
+pub const ANDROID_RUST_LIBRARY: &str = "dyskretny_komunikator";
+pub const ANDROID_RUST_JNI_BRIDGE: bool = true;
