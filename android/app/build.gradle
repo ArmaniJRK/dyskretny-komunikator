@@ -47,6 +47,15 @@ android {
         }
     }
 }
+// Rust core for Android (arm64-v8a). Install cargo-ndk and Android NDK.
+def rustManifest = new File(rootProject.projectDir.parentFile, 'rust/Cargo.toml')
+def rustJniLibs = file('src/main/jniLibs')
+tasks.register('buildRustAndroid', Exec) {
+    workingDir rootProject.projectDir.parentFile
+    commandLine 'cargo', 'ndk', '-t', 'arm64-v8a', '-p', '26', '-o', rustJniLibs.absolutePath, 'build', '--manifest-path', rustManifest.absolutePath, '--release'
+}
+tasks.named('preBuild').configure { dependsOn tasks.named('buildRustAndroid') }
+
 // Release signing is enabled only when CI provides a keystore.
 // Never generate a release key or use a default password in the repository.
 def releaseKeystorePath = System.getenv('ANDROID_KEYSTORE_FILE')
