@@ -40,6 +40,8 @@ class FishAudioTts {
         uploadConsent = false
     }
 
+    fun promptFor(displayName: String): String = sampleText(displayName)
+
     fun startRecording(displayName: String, onFinished: (Boolean, String) -> Unit) {
         if (isRecording) return
         val rate = 16_000
