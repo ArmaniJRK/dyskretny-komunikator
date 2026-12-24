@@ -43,6 +43,26 @@ class GuiBackendTests(unittest.TestCase):
             self.backend.session.stop_event.set()
             self.backend.session.sock.close()
 
+    def test_audio_sliders_validate_and_update_local_settings(self):
+        message = self.backend.set_audio_settings({
+            "mic_gain": 1.25, "output_volume": 0.6, "vad_threshold": 750,
+        })
+        self.assertIn("zastosowane", message)
+        state = self.backend.state()["audio_settings"]
+        self.assertEqual(state["mic_gain"], 1.25)
+        self.assertEqual(state["output_volume"], 0.6)
+        self.assertEqual(state["vad_threshold"], 750)
+        self.assertIn("Nieprawidłowe ustawienia audio", self.backend.set_audio_settings({"mic_gain": 9}))
+        self.assertEqual(self.backend.mic_gain, 1.25)
+
+    def test_state_exposes_diagnostic_payload_even_without_call(self):
+        state = self.backend.state()
+        self.assertEqual(state["webrtc"]["transport"], "off")
+        self.assertEqual(state["audio_io"], {
+            "microphone": False, "sending": False,
+            "receiving": False, "playback": False, "ptt": False,
+        })
+
     def test_state_lists_book_with_dog_flag_and_can_connect(self):
         state = self.backend.state()
         users = {u["id"]: u for u in state["users"]}
@@ -117,6 +137,10 @@ class GuiHttpTests(unittest.TestCase):
                 page = response.read().decode("utf-8")
             self.assertIn("Komunikator", page)
             self.assertIn("Odbierz", page)
+            self.assertIn("Jakość połączenia", page)
+            self.assertIn("diag-rtt", page)
+            self.assertIn('type="range"', page)
+            self.assertIn("showContactMenu", page)
             with urllib.request.urlopen(
                     f"http://127.0.0.1:{port}/api/state") as response:
                 state = json.loads(response.read())

@@ -1,3 +1,14 @@
+## 2026-12-24 — GUI: WebRTC diagnostics and audio controls
+
+- Added a connection-quality panel for RTT, jitter, packet loss, codec, bitrate, P2P/TURN route, and ICE/DTLS states. Values come from RTCStats; unavailable samples display as “—”, and bitrate requires two samples.
+- Added audio-path status and local sliders for microphone gain, playback volume, and VAD threshold. Inputs are range-validated and applied locally.
+- Refreshed the responsive GUI, button hierarchy, and added contact context actions for calling, messaging, and copying the contact ID.
+- Limitations: detailed statistics are available only with an active aiortc transport and depend on metrics reported by the RTC stack; real NAT/TURN validation requires a configured server and two devices.
+
+## 2026-12-24 — Jarvis / WebRTC (tests)
+
+- Added PCM bridge edge-case tests: incomplete frames, backpressure and oldest-frame dropping, session isolation, and transport failure. Test coverage and limitations are documented in `docs/JARVIS_WEBRTC_TESTS.en.md`.
+
 # Changelog — Discreet voice communicator
 
 [Wersja polska](CHANGELOG.md)

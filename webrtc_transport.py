@@ -579,6 +579,20 @@ class WebRtcTransport:
         if not self.available:
             raise WebRtcUnavailable(self.unavailable_reason)
 
+    def stats(self) -> dict:
+        """Migawka RTCStats bez treści rozmowy."""
+        with self._lock:
+            peer, state = self._peer, self._state
+        if peer is None:
+            return {"state": state, "available": self.available}
+        getter = getattr(peer, "get_stats", None)
+        if not callable(getter):
+            return {"state": state, "available": self.available, "metrics_available": False}
+        try:
+            return {"state": state, "available": self.available, "metrics_available": True, **getter()}
+        except Exception as exc:
+            return {"state": state, "available": self.available, "metrics_available": False, "error": str(exc)}
+
     # -- sygnalizacja wychodząca -------------------------------------------
 
     def _emit_signal(self, signal: dict) -> None:
@@ -1048,6 +1062,46 @@ class _AiortcPeer:
 
     def send_audio_frame(self, pcm: bytes) -> None:
         self._track.push(pcm)
+
+    def get_stats(self) -> dict:
+        """Raport RTCStats; bitrate liczone z kolejnych próbek."""
+        async def collect():
+            report = await self._pc.getStats()
+            items = list(report.values())
+            by_id = {getattr(x, "id", ""): x for x in items}
+            inbound = next((x for x in items if getattr(x, "type", "") == "inbound-rtp" and getattr(x, "kind", getattr(x, "mediaType", "")) == "audio"), None)
+            outbound = next((x for x in items if getattr(x, "type", "") == "outbound-rtp" and getattr(x, "kind", getattr(x, "mediaType", "")) == "audio"), None)
+            pair = next((x for x in items if getattr(x, "type", "") == "candidate-pair" and (getattr(x, "selected", False) or (getattr(x, "nominated", False) and getattr(x, "state", "") == "succeeded"))), None)
+            local = by_id.get(getattr(pair, "localCandidateId", ""))
+            remote = by_id.get(getattr(pair, "remoteCandidateId", ""))
+            codecs = {getattr(x, "id", ""): getattr(x, "mimeType", None) for x in items if getattr(x, "type", "") == "codec"}
+            codec = codecs.get(getattr(inbound, "codecId", "")) or codecs.get(getattr(outbound, "codecId", ""))
+            import time
+            now = time.monotonic()
+            sent, received = getattr(outbound, "bytesSent", None), getattr(inbound, "bytesReceived", None)
+            old = getattr(self, "_stats_previous", None)
+            tx = rx = None
+            if old and now > old[0]:
+                if sent is not None and old[1] is not None: tx = max(0, (sent-old[1])*8/(now-old[0]))
+                if received is not None and old[2] is not None: rx = max(0, (received-old[2])*8/(now-old[0]))
+            self._stats_previous = (now, sent, received)
+            dtls = []
+            for transceiver in self._pc.getTransceivers():
+                dtls_transport = getattr(getattr(transceiver, "sender", None), "transport", None)
+                state = getattr(dtls_transport, "state", None)
+                if state and state not in dtls: dtls.append(state)
+            relay = getattr(local, "candidateType", "") == "relay" or getattr(remote, "candidateType", "") == "relay"
+            return {"ice_state": self._pc.iceConnectionState,
+                    "dtls_state": ", ".join(dtls) if dtls else "unknown",
+                    "rtt_ms": round(pair.currentRoundTripTime*1000,1) if pair is not None and getattr(pair,"currentRoundTripTime",None) is not None else None,
+                    "jitter_ms": round(inbound.jitter*1000,1) if inbound is not None and getattr(inbound,"jitter",None) is not None else None,
+                    "packets_lost": getattr(inbound,"packetsLost",None),
+                    "packets_received": getattr(inbound,"packetsReceived",None),
+                    "packets_sent": getattr(outbound,"packetsSent",None),
+                    "codec": codec, "bitrate_in_bps": round(rx) if rx is not None else None,
+                    "bitrate_out_bps": round(tx) if tx is not None else None,
+                    "route": "TURN" if relay else ("P2P" if pair is not None else None)}
+        return self._run(collect(), timeout=5.0)
 
     def send_text(self, text: str) -> None:
         def _send() -> None:
