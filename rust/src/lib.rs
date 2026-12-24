@@ -74,6 +74,6 @@ pub mod fish_audio;
 
 pub mod offline_heartbeat;
 
-pub mod android_ffi;
+#[path = "android_ffi.rdza"] pub mod android_ffi;
 
-pub mod kotlin_compat;
+#[path = "kotlin_compat.rdza"] pub mod kotlin_compat;
