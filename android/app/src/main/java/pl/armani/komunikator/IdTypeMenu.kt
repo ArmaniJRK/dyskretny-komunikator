@@ -13,7 +13,7 @@ object IdTypes {
     val ALL = listOf(
         IdType("mac", "MAC chipa", "", "AA:BB:CC:DD:EE:FF"),
         IdType("ip", "Stały adres IP", "", "192.168.1.50"),
-        IdType("pager", "Pager POCSAG", "pager:", "1234567"),
+        IdType("pager", "POCSAG RIC / CAPCODE", "pager:", "1234567"),
         IdType("flex", "Pager FLEX", "flex:", "1234567"),
         IdType("twotone", "Two-tone", "twotone:", "871-1050"),
         IdType("aprs", "APRS", "aprs:", "SP3ABC-9"),
@@ -57,6 +57,7 @@ object IdTypes {
     fun fromStored(stored: String?): IdType {
         if (stored.isNullOrBlank()) return BY_KEY["mac"]!!
         val pre = stored.substringBefore(":", "")
+        if (pre == "capcode") return BY_KEY["pager"]!!
         if (pre in BY_KEY && stored.contains(":")) return BY_KEY[pre]!!
         if (stored.contains(".")) return BY_KEY["ip"]!!
         if (stored.contains(":")) return BY_KEY["mac"]!!
