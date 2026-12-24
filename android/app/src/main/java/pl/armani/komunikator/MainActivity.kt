@@ -439,12 +439,20 @@ class MainActivity : Activity() {
             macCandidateView.text = "Nowy kandydat: $candidate\nStatus: wygenerowany lokalnie — NIE zastosowany"
             log("MAC candidate: $candidate (lokalny, nieustawiony)")
         })
-        root.addView(button("USTAWIENIA PRYWATNOŚCI WI‑FI") {
-            try {
-                startActivity(android.content.Intent(android.provider.Settings.ACTION_WIFI_SETTINGS))
-            } catch (e: Exception) {
-                log("Nie można otworzyć ustawień Wi‑Fi: ${e.message}")
-            }
+        root.addView(button("KLONUJ MAC — WYBIERZ URZĄDZENIE") {
+            val message = "Wybierz urządzenie w ustawieniach Bluetooth, aby sprawdzić jego identyfikator. Uwaga: adres Bluetooth nie jest adresem MAC Wi‑Fi i nie można go bezpiecznie przenieść na interfejs Wi‑Fi. Android zarządza własnym losowym MAC per sieć; ta aplikacja nie podszywa się pod inne urządzenia."
+            android.app.AlertDialog.Builder(this)
+                .setTitle("Profil MAC — urządzenie źródłowe")
+                .setMessage(message)
+                .setPositiveButton("OTWÓRZ BLUETOOTH") { _, _ ->
+                    try {
+                        startActivity(android.content.Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS))
+                    } catch (e: Exception) {
+                        log("Nie można otworzyć ustawień Bluetooth: ${e.message}")
+                    }
+                }
+                .setNegativeButton("ANULUJ", null)
+                .show()
         })
         root.addView(TextView(this).apply {
             text = "Android 10+ zarządza losowym MAC per sieć Wi‑Fi. Zwykła aplikacja nie może wymusić zmiany MAC interfejsu. W ustawieniach sieci wybierz Prywatność → Użyj losowego MAC. Wynik generatora powyżej jest tylko kandydatem."
