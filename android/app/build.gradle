@@ -7,9 +7,6 @@ android {
     compileSdk 34
     defaultConfig {
         applicationId 'pl.armani.komunikator'
-        // API 26: PBKDF2WithHmacSHA256 i AudioAttributes; Opus
-        // przez MediaCodec wymaga API 29+ i jest sprawdzany
-        // w runtime (fallback PCM na starszych urządzeniach).
         minSdk 26
         targetSdk 34
         versionCode 3
@@ -19,45 +16,30 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = '17'
-    }
+    kotlinOptions { jvmTarget = '17' }
     sourceSets {
         main {
-            // Czysty rdzeń Kotlin (katalog kotlin/ w roocie repo)
-            // jest współdzielony z wersją JVM: te same reguły
-            // friend+enabled, ID, sesja, myśli, kanał V2K/słuchawki,
-            // zgoda nadawcy i chatbot. Wyłączone: Main.kt (CLI demo
-            // JVM) oraz XcapHttp.kt i ChatbotHttp.kt (java.net.http
-            // nie istnieje na Androidzie; aplikacja wstrzykuje
-            // własny transport UDP i backend chatbota przez
-            // HttpURLConnection w android/).
             java {
                 srcDirs += '../../kotlin/src/main/kotlin'
-                exclude '**/core/Main.kt'
-                exclude '**/core/XcapHttp.kt'
-                exclude '**/core/ChatbotHttp.kt'
+                exclude '**/core/Main.kt', '**/core/XcapHttp.kt', '**/core/ChatbotHttp.kt'
             }
             kotlin {
                 srcDirs += '../../kotlin/src/main/kotlin'
-                exclude '**/core/Main.kt'
-                exclude '**/core/XcapHttp.kt'
-                exclude '**/core/ChatbotHttp.kt'
+                exclude '**/core/Main.kt', '**/core/XcapHttp.kt', '**/core/ChatbotHttp.kt'
             }
         }
     }
 }
-// Rust core for Android (arm64-v8a). Install cargo-ndk and Android NDK.
-def rustManifest = new File(rootProject.projectDir.parentFile, 'rust/Cargo.toml')
+// Build the Rust core for Android arm64. cargo-ndk chooses the NDK toolchain
+// from ANDROID_NDK_HOME / ANDROID_NDK_ROOT; minSdk is configured by the app.
 def rustJniLibs = file('src/main/jniLibs')
 tasks.register('buildRustAndroid', Exec) {
     workingDir new File(rootProject.projectDir.parentFile, 'rust')
-    commandLine 'cargo', 'ndk', '-t', 'arm64-v8a', '-p', '26', '-o', rustJniLibs.absolutePath, 'build', '--manifest-path', 'Cargo.toml', '--release'
+    commandLine 'cargo', 'ndk', '-t', 'arm64-v8a', '-o', rustJniLibs.absolutePath, 'build', '--manifest-path', 'Cargo.toml', '--release'
 }
 tasks.named('preBuild').configure { dependsOn tasks.named('buildRustAndroid') }
 
 // Release signing is enabled only when CI provides a keystore.
-// Never generate a release key or use a default password in the repository.
 def releaseKeystorePath = System.getenv('ANDROID_KEYSTORE_FILE')
 if (releaseKeystorePath) {
     android {
@@ -70,23 +52,15 @@ if (releaseKeystorePath) {
                 keyPassword System.getenv('ANDROID_KEY_PASSWORD')
             }
         }
-        buildTypes {
-            release {
-                signingConfig signingConfigs.release
-            }
-        }
+        buildTypes { release { signingConfig signingConfigs.release } }
     }
 }
-// Zero zależności zewnętrznych: UI to czysty android.app.Activity
-// i widżety platformy. Dzięki temu APK da się też zbudować ręcznie.
 
 kotlin {
     sourceSets {
-        named("main") {
+        named('main') {
             kotlin {
-                exclude("**/core/Main.kt")
-                exclude("**/core/XcapHttp.kt")
-                exclude("**/core/ChatbotHttp.kt")
+                exclude '**/core/Main.kt', '**/core/XcapHttp.kt', '**/core/ChatbotHttp.kt'
             }
         }
     }
