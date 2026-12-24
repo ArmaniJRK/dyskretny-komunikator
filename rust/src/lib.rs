@@ -64,3 +64,8 @@ pub mod voice;
 pub mod voice_delivery;
 pub mod webrtc;
 pub mod xcap;
+
+pub mod opus_codec;
+pub mod sat_telephony;
+pub mod speech_commands;
+pub mod tor_transport;
