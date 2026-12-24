@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from array import array
 import pathlib
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -54,7 +55,7 @@ button{font:600 14px system-ui;padding:11px 15px;margin:4px;border:1px solid #35
 .big{width:100%;padding:13px;font-size:15px}.call{background:#155b48;border-color:#237d65}.danger{background:#622d38;border-color:#8c3d4d}.warn{background:#5b481e;border-color:#81652a}
 .user{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px;margin:7px 0;background:var(--panel);border:1px solid var(--line);border-radius:12px;flex-wrap:wrap}.user button{min-width:0;padding:9px 13px}.meta{font-size:12px;color:var(--muted)}
 input{width:100%;font:inherit;font-size:15px;padding:12px 14px;border-radius:11px;border:1px solid var(--line);background:#0b1421;color:var(--text);margin:5px 0}#log{white-space:pre-wrap;font-size:13px;color:#b9c9d6;margin-top:8px}#chat{display:flex;flex-direction:column;gap:7px;max-height:50vh;overflow-y:auto;padding:5px 0}.msg{max-width:85%;padding:10px 13px;border-radius:14px;background:#1a2a3d;align-self:flex-start;white-space:pre-wrap;word-break:break-word}.msg.out{align-self:flex-end;background:#155b48}.msg .meta{display:block;margin-top:4px}
-#diag-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:9px}.metric{padding:12px;background:var(--panel);border:1px solid var(--line);border-radius:12px}.metric .value{font-size:21px;font-weight:750;margin-top:5px;font-variant-numeric:tabular-nums}.diag-row{display:flex;justify-content:space-between;gap:12px;padding:8px 2px;border-bottom:1px solid var(--line);font-size:13px}.state-pill{border-radius:99px;padding:4px 9px;background:#293b50;color:#c5d5e5;font-size:11px;font-weight:700}
+#diag-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:9px}.metric{padding:12px;background:var(--panel);border:1px solid var(--line);border-radius:12px}.slider-row{padding:9px 2px}.slider-row label{display:flex;justify-content:space-between;font-size:13px;color:var(--muted)}input[type=range]{accent-color:var(--accent);padding:0;margin:12px 0;cursor:pointer}.metric .value{font-size:21px;font-weight:750;margin-top:5px;font-variant-numeric:tabular-nums}.diag-row{display:flex;justify-content:space-between;gap:12px;padding:8px 2px;border-bottom:1px solid var(--line);font-size:13px}.state-pill{border-radius:99px;padding:4px 9px;background:#293b50;color:#c5d5e5;font-size:11px;font-weight:700}
 @media(max-width:600px){section{margin:8px 9px;padding:12px;border-radius:13px}header{padding:13px 15px}button{min-width:calc(50% - 12px)}.big{min-width:100%}.user button{min-width:0}}
 </style></head><body>
 <header><h1>📞 Komunikator</h1><div id="status">Ładowanie…</div></header>
@@ -78,6 +79,12 @@ input{width:100%;font:inherit;font-size:15px;padding:12px 14px;border-radius:11p
 <div id="rtt-history"></div>
 <input id="rtt" placeholder="Pisz tu — znaki idą na żywo do rozmówcy…"
  oninput="rttInput()" onkeydown="if(event.key==='Enter')rttEnter()">
+</section>
+<section id="audio-settings"><h2>🎚️ Ustawienia dźwięku</h2>
+<div class="slider-row"><label for="mic-gain">Wzmocnienie mikrofonu <b id="mic-gain-value">100%</b></label><input id="mic-gain" type="range" min="0" max="200" value="100" step="5" oninput="showSliderValue('mic-gain','mic-gain-value','%')" onchange="saveAudioSettings()"></div>
+<div class="slider-row"><label for="output-volume">Głośność odtwarzania <b id="output-volume-value">100%</b></label><input id="output-volume" type="range" min="0" max="200" value="100" step="5" oninput="showSliderValue('output-volume','output-volume-value','%')" onchange="saveAudioSettings()"></div>
+<div class="slider-row"><label for="vad-threshold">Próg aktywacji głosu <b id="vad-threshold-value">0</b></label><input id="vad-threshold" type="range" min="0" max="3000" value="0" step="25" oninput="showSliderValue('vad-threshold','vad-threshold-value','')" onchange="saveAudioSettings()"></div>
+<div class="meta">Ustawienia działają lokalnie. 0% wycisza dany tor; próg 0 wyłącza filtr VAD.</div>
 </section>
 <section><h2>Wiadomości</h2><div id="chat-peer" class="meta"></div>
 <div id="chat"></div>
@@ -146,6 +153,11 @@ async function rttEnter(){const i=document.getElementById('rtt');
 async function sendCmd(){const i=document.getElementById('cmd');
   const s=await api('/api/command',{text:i.value}); i.value='';
   if(s.message)log(s.message); refresh(s);}
+function showSliderValue(id,label,unit){document.getElementById(label).textContent=document.getElementById(id).value+(unit||'');}
+async function saveAudioSettings(){
+ const s=await api('/api/settings',{mic_gain:Number(document.getElementById('mic-gain').value)/100,output_volume:Number(document.getElementById('output-volume').value)/100,vad_threshold:Number(document.getElementById('vad-threshold').value)});
+ if(s.message)log(s.message);refresh(s);
+}
 function metric(id,value,unit){document.getElementById(id).textContent=value===null||value===undefined?'—':value+(unit||'');}
 function updateDiagnostics(s){
  const w=s.webrtc||{},a=s.audio_io||{};
@@ -164,6 +176,11 @@ function updateDiagnostics(s){
 }
 function refresh(s){
   updateDiagnostics(s);
+  const as=s.audio_settings||{};
+  for(const [id,key,mult] of [['mic-gain','mic_gain',100],['output-volume','output_volume',100],['vad-threshold','vad_threshold',1]]){
+    const el=document.getElementById(id);
+    if(document.activeElement!==el && as[key]!==undefined){el.value=Math.round(as[key]*mult);showSliderValue(id,id+'-value',id==='vad-threshold'?'':'%');}
+  }
   const st=document.getElementById('status');
   st.textContent=s.status_text;
   st.className=s.call_state==='ringing'?'ringing':
@@ -254,6 +271,9 @@ class GuiBackend:
         self.session: Communicator | None = None
         self.book_mode = BookMode()
         self.audio_note = "audio: sesja jeszcze nieutworzona"
+        self.mic_gain = 1.0
+        self.output_volume = 1.0
+        self.vad_threshold = None
         self._lock = threading.RLock()
         self.telemetry = telemetry
         # Bramka zgody nadawcy właściciela lokalnego: istnieje też
@@ -323,9 +343,15 @@ class GuiBackend:
             pcm = bytes(indata)
             if session.voice_isolator is not None:
                 pcm = session.voice_isolator.process(pcm)
+            if self.mic_gain != 1.0:
+                samples = array("h")
+                samples.frombytes(pcm)
+                samples = array("h", (max(-32768, min(32767, round(v * self.mic_gain))) for v in samples))
+                pcm = samples.tobytes()
             session._feed_speech(pcm)
-            if session.config.vad_threshold > 0 and \
-                    rms_level(pcm) < session.config.vad_threshold:
+            threshold = (session.config.vad_threshold if self.vad_threshold is None
+                         else self.vad_threshold)
+            if threshold > 0 and rms_level(pcm) < threshold:
                 return
             # Bramka zgody nadawcy: ramka tylko przy jawnym PTT
             # i zaakceptowanym połączeniu.
@@ -350,11 +376,35 @@ class GuiBackend:
                         except Exception:
                             continue
                         with session._stream_lock:
+                            if self.output_volume != 1.0:
+                                samples = array("h")
+                                samples.frombytes(pcm)
+                                samples = array("h", (max(-32768, min(32767, round(v * self.output_volume))) for v in samples))
+                                pcm = samples.tobytes()
                             output.write(pcm)
             except Exception as exc:
                 self.audio_note = f"audio: niedostępne ({exc})"
 
         threading.Thread(target=audio_loop, daemon=True).start()
+
+    def set_audio_settings(self, payload: dict) -> str:
+        """Ustawienia audio lokalnego właściciela; zakresy są ograniczone."""
+        try:
+            if "mic_gain" in payload:
+                value = float(payload["mic_gain"])
+                if not 0.0 <= value <= 2.0: raise ValueError
+                self.mic_gain = value
+            if "output_volume" in payload:
+                value = float(payload["output_volume"])
+                if not 0.0 <= value <= 2.0: raise ValueError
+                self.output_volume = value
+            if "vad_threshold" in payload:
+                value = float(payload["vad_threshold"])
+                if not 0.0 <= value <= 3000.0: raise ValueError
+                self.vad_threshold = value
+        except (TypeError, ValueError):
+            return "Nieprawidłowe ustawienia audio (poza dozwolonym zakresem)."
+        return "Ustawienia audio zastosowane lokalnie."
 
     # -- akcje -----------------------------------------------------
     def set_sender_consent(self, enabled: bool) -> str:
@@ -752,6 +802,11 @@ class GuiBackend:
                 "audio_allowed": bool(session
                                       and session.call.audio_allowed),
                 "webrtc": webrtc,
+                "audio_settings": {
+                    "mic_gain": self.mic_gain,
+                    "output_volume": self.output_volume,
+                    "vad_threshold": (session.config.vad_threshold if self.vad_threshold is None and session else (self.vad_threshold or 0.0)),
+                },
                 "audio_io": {
                     "microphone": bool(session and "mikrofon i głośnik aktywne" in self.audio_note),
                     "sending": bool(session and session.call.audio_allowed
@@ -858,6 +913,8 @@ def make_handler(backend: GuiBackend):
                     newline=bool(payload.get("newline")))
             elif self.path == "/api/command":
                 message = backend.command(payload.get("text", ""))
+            elif self.path == "/api/settings":
+                message = backend.set_audio_settings(payload)
             else:
                 self._send(404, "{}", "application/json")
                 return
