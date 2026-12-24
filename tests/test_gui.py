@@ -52,7 +52,7 @@ class GuiBackendTests(unittest.TestCase):
         self.assertEqual(state["mic_gain"], 1.25)
         self.assertEqual(state["output_volume"], 0.6)
         self.assertEqual(state["vad_threshold"], 750)
-        self.assertIn("zakresie", self.backend.set_audio_settings({"mic_gain": 9}))
+        self.assertIn("dozwolonym zakresie", self.backend.set_audio_settings({"mic_gain": 9}))
         self.assertEqual(self.backend.mic_gain, 1.25)
 
     def test_state_exposes_diagnostic_payload_even_without_call(self):
@@ -60,7 +60,7 @@ class GuiBackendTests(unittest.TestCase):
         self.assertEqual(state["webrtc"]["transport"], "off")
         self.assertEqual(state["audio_io"], {
             "microphone": False, "sending": False,
-            "receiving": False, "playback": False,
+            "receiving": False, "playback": False, "ptt": False,
         })
 
     def test_state_lists_book_with_dog_flag_and_can_connect(self):
