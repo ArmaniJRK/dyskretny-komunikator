@@ -713,6 +713,8 @@ class GuiBackend:
     def state(self, message: str | None = None) -> dict:
         with self._lock:
             session = self.session
+            webrtc = (session.webrtc_status() if session else
+                      {"transport": "off", "state": "idle"})
             call_state = (session.call.state.value if session
                           else CallState.IDLE.value)
             if session is None:
@@ -749,16 +751,15 @@ class GuiBackend:
                                      and session.transmitting.is_set()),
                 "audio_allowed": bool(session
                                       and session.call.audio_allowed),
-                "webrtc": (session.webrtc_status() if session else
-                           {"transport": "off", "state": "idle"}),
+                "webrtc": webrtc,
                 "audio_io": {
                     "microphone": bool(session and "mikrofon i głośnik aktywne" in self.audio_note),
                     "sending": bool(session and session.call.audio_allowed
                                     and session.webrtc is not None
-                                    and (session.webrtc_status().get("packets_sent") or 0) > 0),
+                                    and (webrtc.get("packets_sent") or 0) > 0),
                     "receiving": bool(session and session.call.audio_allowed
                                       and session.webrtc is not None
-                                      and (session.webrtc_status().get("packets_received") or 0) > 0),
+                                      and (webrtc.get("packets_received") or 0) > 0),
                     "playback": bool(session and "mikrofon i głośnik aktywne" in self.audio_note),
                     "ptt": bool(session and session.transmitting.is_set()),
                 },
