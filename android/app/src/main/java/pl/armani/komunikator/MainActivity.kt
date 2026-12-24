@@ -427,7 +427,7 @@ class MainActivity : Activity() {
         
         root.addView(label("MAC CHANGER — prywatność Wi‑Fi"))
         val macCandidateView = TextView(this).apply {
-            text = "Wygenerowany adres: —\\nStatus: brak zmiany interfejsu"
+            text = "Wygenerowany adres: —\nStatus: brak zmiany interfejsu"
             textSize = 15f
             setTextColor(Color.rgb(169, 255, 197))
             setPadding(uiDp(14), uiDp(12), uiDp(14), uiDp(12))
@@ -436,7 +436,7 @@ class MainActivity : Activity() {
         root.addView(macCandidateView)
         root.addView(button("⟳ LOSUJ NOWY MAC") {
             val candidate = MacChanger.generateCandidate()
-            macCandidateView.text = "Nowy kandydat: $candidate\\nStatus: wygenerowany lokalnie — NIE zastosowany"
+            macCandidateView.text = "Nowy kandydat: $candidate\nStatus: wygenerowany lokalnie — NIE zastosowany"
             log("MAC candidate: $candidate (lokalny, nieustawiony)")
         })
         root.addView(button("USTAWIENIA PRYWATNOŚCI WI‑FI") {
