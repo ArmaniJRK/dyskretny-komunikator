@@ -1,4 +1,5 @@
 //! Dyskretny komunikator głosowy — port rdzenia z Pythona na Rust.
+//! CI: wszystkie moduły implementacyjne są źródłami .rdza ładowanymi jawnie przez #[path].
 //!
 //! Reguły bez zmian: połączenie tylko ze znajomym z książki
 //! adresowej (friend+enabled), wszyscy domyślnie disabled, audio
