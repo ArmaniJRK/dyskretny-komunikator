@@ -1,4 +1,6 @@
 package pl.armani.komunikator
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.widget.ImageView
 import android.app.AlertDialog
 import android.Manifest
@@ -181,16 +183,25 @@ class MainActivity : Activity() {
     private fun buildUi(): ScrollView {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(32, 32, 32, 32)
+            setPadding(uiDp(20), uiDp(18), uiDp(20), uiDp(28))
+            setBackgroundColor(Color.rgb(8, 24, 20))
         }
         fun label(text: String): TextView = TextView(this).apply {
             this.text = text
-            textSize = 18f
-            setPadding(0, 28, 0, 8)
+            tag = "section"
+            textSize = 15f
+            setTextColor(Color.rgb(115, 224, 169))
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setPadding(0, uiDp(26), 0, uiDp(10))
         }
         fun field(hint: String, password: Boolean = false): EditText =
             EditText(this).apply {
                 this.hint = hint
+                textSize = 15f
+                setTextColor(Color.rgb(238, 248, 242))
+                setHintTextColor(Color.rgb(129, 157, 143))
+                setPadding(uiDp(14), uiDp(12), uiDp(14), uiDp(12))
+                background = uiShape(Color.rgb(19, 43, 35), Color.rgb(48, 91, 69))
                 if (password) {
                     inputType = InputType.TYPE_CLASS_TEXT or
                         InputType.TYPE_TEXT_VARIATION_PASSWORD
@@ -203,6 +214,17 @@ class MainActivity : Activity() {
         fun button(text: String, action: () -> Unit): Button =
             Button(this).apply {
                 this.text = text
+                isAllCaps = false
+                textSize = 14f
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+                setTextColor(Color.rgb(5, 35, 24))
+                background = uiShape(Color.rgb(91, 220, 145))
+                minHeight = uiDp(48)
+                setPadding(uiDp(16), uiDp(10), uiDp(16), uiDp(10))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { setMargins(0, uiDp(4), 0, uiDp(4)) }
                 setOnClickListener { action() }
             }
         fun transportInfo(spinner: Spinner): TextView {
@@ -244,12 +266,35 @@ class MainActivity : Activity() {
             }
 
         root.addView(TextView(this).apply {
-            text = "Dyskretny komunikator"
-            textSize = 24f
+            text = "DYSKRETNY"
+            tag = "brand"
+            textSize = 27f
+            letterSpacing = 0.06f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setTextColor(Color.rgb(229, 250, 237))
+            setPadding(0, uiDp(8), 0, uiDp(2))
         })
-        statusView = TextView(this)
+        root.addView(TextView(this).apply {
+            text = "KOMUNIKATOR  •  PRYWATNE POŁĄCZENIA"
+            textSize = 10f
+            letterSpacing = 0.12f
+            setTextColor(Color.rgb(111, 190, 145))
+            setPadding(0, 0, 0, uiDp(18))
+        })
+        statusView = TextView(this).apply {
+            textSize = 13f
+            setTextColor(Color.rgb(221, 241, 228))
+            setPadding(uiDp(16), uiDp(14), uiDp(16), uiDp(14))
+            background = uiShape(Color.rgb(19, 48, 37), Color.rgb(54, 105, 75))
+        }
         root.addView(statusView)
-        incomingView = TextView(this).apply { textSize = 20f }
+        incomingView = TextView(this).apply {
+            textSize = 18f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setTextColor(Color.rgb(169, 255, 197))
+            setPadding(uiDp(14), uiDp(12), uiDp(14), uiDp(12))
+            background = uiShape(Color.rgb(35, 75, 48), Color.rgb(91, 220, 145))
+        }
         root.addView(incomingView)
 
         root.addView(label("Połączenie (tylko znajomy, audio po akceptacji)"))
@@ -542,7 +587,64 @@ root.addView(label("Ja i sieć"))
         root.addView(label("Dziennik"))
         logView = TextView(this)
         root.addView(logView)
-        return ScrollView(this).apply { addView(root) }
+        styleUiTree(root)
+        window.statusBarColor = Color.rgb(8, 24, 20)
+        window.navigationBarColor = Color.rgb(8, 24, 20)
+        return ScrollView(this).apply {
+            setBackgroundColor(Color.rgb(8, 24, 20))
+            isFillViewport = true
+            addView(root)
+        }
+    }
+
+    private fun uiDp(value: Int): Int =
+        (value * resources.displayMetrics.density).toInt()
+
+    private fun uiShape(fill: Int, stroke: Int = Color.TRANSPARENT): GradientDrawable =
+        GradientDrawable().apply {
+            setColor(fill)
+            cornerRadius = uiDp(16).toFloat()
+            if (stroke != Color.TRANSPARENT) setStroke(uiDp(1), stroke)
+        }
+
+    private fun styleUiTree(view: View) {
+        when (view) {
+            is Button -> {
+                view.isAllCaps = false
+                view.textSize = 14f
+                view.typeface = android.graphics.Typeface.DEFAULT_BOLD
+                view.setTextColor(Color.rgb(5, 35, 24))
+                view.background = uiShape(
+                    if (view === pttButton) Color.rgb(125, 245, 169)
+                    else Color.rgb(91, 220, 145),
+                )
+                view.minHeight = uiDp(48)
+                view.setPadding(uiDp(14), uiDp(8), uiDp(14), uiDp(8))
+            }
+            is EditText -> {
+                view.setTextColor(Color.rgb(238, 248, 242))
+                view.setHintTextColor(Color.rgb(129, 157, 143))
+                view.background = uiShape(Color.rgb(19, 43, 35), Color.rgb(48, 91, 69))
+            }
+            is Switch -> {
+                view.setTextColor(Color.rgb(220, 239, 226))
+                view.thumbTintList = android.content.res.ColorStateList.valueOf(Color.rgb(91, 220, 145))
+                view.trackTintList = android.content.res.ColorStateList.valueOf(Color.rgb(62, 105, 80))
+            }
+            is CheckBox -> view.setTextColor(Color.rgb(220, 239, 226))
+            is Spinner -> view.background = uiShape(Color.rgb(19, 43, 35), Color.rgb(48, 91, 69))
+            is TextView -> {
+                if (view.tag != "section" && view.tag != "brand" &&
+                    view !== statusView && view !== incomingView
+                ) {
+                    view.setTextColor(Color.rgb(218, 235, 224))
+                    if (view.textSize < 13f) view.textSize = 13f
+                }
+            }
+        }
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) styleUiTree(view.getChildAt(i))
+        }
     }
 
     private var rttSwitch: Switch? = null
@@ -627,6 +729,9 @@ root.addView(label("Ja i sieć"))
                     setOnClickListener { removeContact(user.id) }
                 })
                 row.addView(buttons)
+                row.background = uiShape(Color.rgb(16, 39, 31), Color.rgb(38, 77, 57))
+                row.setPadding(uiDp(12), uiDp(10), uiDp(12), uiDp(10))
+                styleUiTree(row)
                 bookListView.addView(row)
             }
         }
