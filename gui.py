@@ -152,7 +152,7 @@ function showContactMenu(event,u){
   add('Kopiuj ID',()=>{if(navigator.clipboard)navigator.clipboard.writeText(u.id);},false);
   document.body.appendChild(menu);
 }
-document.addEventListener('click',e=>{if(!e.target.closest('#contact-menu'))closeContactMenu();});
+document.addEventListener('click',e=>{if(!e.target.closest('#contact-menu')&&!e.target.closest('[aria-label="Menu kontaktu"]'))closeContactMenu();});
 let rttTimer=null;
 async function rttInput(){const i=document.getElementById('rtt');
   clearTimeout(rttTimer);
