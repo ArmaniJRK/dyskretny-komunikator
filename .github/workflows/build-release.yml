@@ -65,7 +65,7 @@ jobs:
           test -s "$RUNNER_TEMP/release-keystore.p12"
           keytool -list -keystore "$RUNNER_TEMP/release-keystore.p12" \
             -storetype PKCS12 -storepass "$KEYSTORE_PASSWORD" \
-            -alias "$KEY_ALIAS" >/dev/null
+            -alias "$KEY_ALIAS"
 
       - name: Build signed release APK
         env:
