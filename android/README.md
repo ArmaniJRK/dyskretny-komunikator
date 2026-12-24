@@ -167,3 +167,17 @@ w aplikacji Android (transport to UDP jak wyżej).
 ## Interfejs Android
 
 Wersja Android korzysta z ciemnej, leśnozielonej palety z miętowymi akcentami, zaokrąglonymi polami i przyciskami, kartami statusu i kontaktów oraz własną ikoną aplikacji. Interfejs zachowuje dotychczasowe akcje połączeń, PTT, książki adresowej, identyfikatorów i transportów, RTT, chatbota oraz ustawień audio. To przeprojektowanie wizualne istniejącego ekranu; nie dodaje niezaimplementowanych kart ani nowych protokołów.
+
+## Rust core / RDZA
+
+Android now attempts to load the Rust native library libdyskretny_komunikator.so (arm64-v8a). The Rust JNI bridge provides the protocol version and core gates for friend+enabled and accepted-call audio. The Kotlin Session still performs its full sender-consent checks; Rust is an additional policy gate, not a bypass. If the native library is unavailable, the app safely falls back to the existing Kotlin checks and reports that state in diagnostics.
+
+Build prerequisites: Rust stable, Android NDK, and cargo-ndk:
+
+```sh
+cargo install cargo-ndk --locked
+cd android
+gradle assembleDebug
+```
+
+Gradle compiles the Rust core for arm64-v8a into app/src/main/jniLibs.
