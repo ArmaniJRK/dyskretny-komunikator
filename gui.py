@@ -26,8 +26,10 @@ from __future__ import annotations
 
 import argparse
 import json
+from array import array
 import pathlib
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -46,35 +48,23 @@ PAGE = """<!DOCTYPE html>
 <title>Komunikator</title>
 <link rel="icon" type="image/png" href="/icon.png">
 <style>
-body{font-family:sans-serif;margin:0;background:#101418;color:#e8eef2}
-header{padding:12px;background:#182028;position:sticky;top:0}
-h1{font-size:20px;margin:0}
-#status{margin-top:6px;font-size:15px}
-.ringing{color:#ffd54f;font-weight:bold}
-.connected{color:#7ee787;font-weight:bold}
-section{padding:12px}
-button{font-size:17px;padding:14px 10px;margin:4px;border:0;border-radius:10px;
- background:#26313c;color:#e8eef2;min-width:44%}
-button:active{background:#35506b}
-button:disabled{opacity:.35}
-.big{width:100%;padding:18px;font-size:19px}
-.call{background:#1d5c2e}.danger{background:#7a1f1f}.warn{background:#6b5510}
-.user{display:flex;justify-content:space-between;align-items:center;
- padding:10px;margin:6px 0;background:#182028;border-radius:10px}
-.user button{min-width:0;padding:10px 16px}
-.meta{font-size:13px;color:#9fb2c1}
-input{width:100%;box-sizing:border-box;font-size:17px;padding:14px;
- border-radius:10px;border:1px solid #35506b;background:#0b0f13;color:#e8eef2}
-#log{white-space:pre-wrap;font-size:14px;color:#b9c9d6}
-#chat{display:flex;flex-direction:column;gap:6px;max-height:50vh;
- overflow-y:auto;padding:4px 0}
-.msg{max-width:85%;padding:10px 12px;border-radius:14px;
- background:#182028;align-self:flex-start;white-space:pre-wrap;
- word-break:break-word}
-.msg.out{align-self:flex-end;background:#1d5c2e}
-.msg .meta{display:block;margin-top:4px}
+:root{color-scheme:dark;--panel:#131e2d;--line:#293b50;--text:#e7eef7;--muted:#91a5bb;--accent:#4f9cf9}
+*{box-sizing:border-box}body{font-family:Inter,system-ui,sans-serif;margin:0;background:radial-gradient(ellipse at top,#17283c,#0b1220 60%);color:var(--text);min-height:100vh}
+header{padding:16px 20px;background:#111c2bd9;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5;backdrop-filter:blur(14px)}h1{font-size:21px;margin:0;font-weight:750}h2{font-size:16px;margin:0 0 12px}#status{margin-top:7px;font-size:13px;color:var(--muted)}
+section{padding:14px 18px;margin:10px auto;max-width:980px;background:#111c2bdb;border:1px solid var(--line);border-radius:16px;box-shadow:0 10px 28px #0002}
+button{font:600 14px system-ui;padding:11px 15px;margin:4px;border:1px solid #354b63;border-radius:11px;background:#1b2a3c;color:var(--text);min-width:110px;cursor:pointer;transition:.15s}button:hover{background:#263b53;border-color:#58799c}button:active{transform:translateY(1px)}button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}button:disabled{opacity:.35;cursor:not-allowed}
+.big{width:100%;padding:13px;font-size:15px}.call{background:#155b48;border-color:#237d65}.danger{background:#622d38;border-color:#8c3d4d}.warn{background:#5b481e;border-color:#81652a}
+.user{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px;margin:7px 0;background:var(--panel);border:1px solid var(--line);border-radius:12px;flex-wrap:wrap}.user button{min-width:0;padding:9px 13px}.meta{font-size:12px;color:var(--muted)}
+input{width:100%;font:inherit;font-size:15px;padding:12px 14px;border-radius:11px;border:1px solid var(--line);background:#0b1421;color:var(--text);margin:5px 0}#log{white-space:pre-wrap;font-size:13px;color:#b9c9d6;margin-top:8px}#chat{display:flex;flex-direction:column;gap:7px;max-height:50vh;overflow-y:auto;padding:5px 0}.msg{max-width:85%;padding:10px 13px;border-radius:14px;background:#1a2a3d;align-self:flex-start;white-space:pre-wrap;word-break:break-word}.msg.out{align-self:flex-end;background:#155b48}.msg .meta{display:block;margin-top:4px}
+#contact-menu button{min-width:0}#diag-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:9px}.metric{padding:12px;background:var(--panel);border:1px solid var(--line);border-radius:12px}.slider-row{padding:9px 2px}.slider-row label{display:flex;justify-content:space-between;font-size:13px;color:var(--muted)}input[type=range]{accent-color:var(--accent);padding:0;margin:12px 0;cursor:pointer}.metric .value{font-size:21px;font-weight:750;margin-top:5px;font-variant-numeric:tabular-nums}.diag-row{display:flex;justify-content:space-between;gap:12px;padding:8px 2px;border-bottom:1px solid var(--line);font-size:13px}.state-pill{border-radius:99px;padding:4px 9px;background:#293b50;color:#c5d5e5;font-size:11px;font-weight:700}
+@media(max-width:600px){section{margin:8px 9px;padding:12px;border-radius:13px}header{padding:13px 15px}button{min-width:calc(50% - 12px)}.big{min-width:100%}.user button{min-width:0}}
 </style></head><body>
 <header><h1>📞 Komunikator</h1><div id="status">Ładowanie…</div></header>
+<section id="diagnostics">
+<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px"><h2 style="margin:0">📶 Jakość połączenia</h2><span id="diag-state" class="state-pill">Brak pomiaru</span></div>
+<div id="diag-grid"><div class="metric"><div class="meta">RTT</div><div class="value" id="diag-rtt">—</div></div><div class="metric"><div class="meta">Jitter</div><div class="value" id="diag-jitter">—</div></div><div class="metric"><div class="meta">Utracone pakiety</div><div class="value" id="diag-loss">—</div></div><div class="metric"><div class="meta">Bitrate audio</div><div class="value" id="diag-bitrate">—</div></div></div>
+<div class="diag-row"><span>Kodek</span><b id="diag-codec">—</b></div><div class="diag-row"><span>Trasa</span><b id="diag-route">—</b></div><div class="diag-row"><span>ICE / DTLS</span><b id="diag-security">—</b></div><div class="diag-row"><span>Mikrofon · odbiór · wysyłanie · odtwarzanie</span><b id="diag-audio">—</b></div><div class="meta" id="diag-note" style="margin-top:8px">Dane pojawią się po uruchomieniu WebRTC. Brak danych nie jest pokazywany jako zero.</div>
+</section>
 <section>
 <button id="btn-accept" class="call" onclick="act('accept')">✅ Odbierz</button>
 <button id="btn-reject" class="danger" onclick="act('reject')">🚫 Odrzuć</button>
@@ -90,6 +80,12 @@ input{width:100%;box-sizing:border-box;font-size:17px;padding:14px;
 <div id="rtt-history"></div>
 <input id="rtt" placeholder="Pisz tu — znaki idą na żywo do rozmówcy…"
  oninput="rttInput()" onkeydown="if(event.key==='Enter')rttEnter()">
+</section>
+<section id="audio-settings"><h2>🎚️ Ustawienia dźwięku</h2>
+<div class="slider-row"><label for="mic-gain">Wzmocnienie mikrofonu <b id="mic-gain-value">100%</b></label><input id="mic-gain" type="range" min="0" max="200" value="100" step="5" oninput="showSliderValue('mic-gain','mic-gain-value','%')" onchange="saveAudioSettings()"></div>
+<div class="slider-row"><label for="output-volume">Głośność odtwarzania <b id="output-volume-value">100%</b></label><input id="output-volume" type="range" min="0" max="200" value="100" step="5" oninput="showSliderValue('output-volume','output-volume-value','%')" onchange="saveAudioSettings()"></div>
+<div class="slider-row"><label for="vad-threshold">Próg aktywacji głosu <b id="vad-threshold-value">0</b></label><input id="vad-threshold" type="range" min="0" max="3000" value="0" step="25" oninput="showSliderValue('vad-threshold','vad-threshold-value','')" onchange="saveAudioSettings()"></div>
+<div class="meta">Ustawienia działają lokalnie. 0% wycisza dany tor; próg 0 wyłącza filtr VAD.</div>
 </section>
 <section><h2>Wiadomości</h2><div id="chat-peer" class="meta"></div>
 <div id="chat"></div>
@@ -146,6 +142,18 @@ async function sendMsg(){const i=document.getElementById('msg');
 async function chatWith(id){const s=await api('/api/action',
   {action:'chat',user_id:id}); if(s.message)log(s.message); refresh(s);
   document.getElementById('msg').focus();}
+function closeContactMenu(){const m=document.getElementById('contact-menu');if(m)m.remove();}
+function showContactMenu(event,u){
+  event.preventDefault();closeContactMenu();
+  const menu=document.createElement('div');menu.id='contact-menu';
+  menu.style.cssText='position:fixed;z-index:20;left:'+Math.max(8,Math.min(event.clientX,innerWidth-190))+'px;top:'+Math.max(8,Math.min(event.clientY,innerHeight-130))+'px;background:#17283b;border:1px solid #49617b;border-radius:12px;padding:7px;min-width:175px;box-shadow:0 12px 32px #0009';
+  const add=(label,fn,disabled)=>{const b=document.createElement('button');b.textContent=label;b.style.cssText='display:block;width:100%;text-align:left;margin:2px 0;min-width:0';b.disabled=!!disabled;b.onclick=()=>{closeContactMenu();fn();};menu.appendChild(b);};
+  add('📞 Połącz',()=>call(u.id),!u.can_connect);
+  add('💬 Napisz',()=>chatWith(u.id),!u.can_connect);
+  add('Kopiuj ID',()=>{if(navigator.clipboard)navigator.clipboard.writeText(u.id);},false);
+  document.body.appendChild(menu);
+}
+document.addEventListener('click',e=>{if(!e.target.closest('#contact-menu')&&!e.target.closest('[aria-label="Menu kontaktu"]'))closeContactMenu();});
 let rttTimer=null;
 async function rttInput(){const i=document.getElementById('rtt');
   clearTimeout(rttTimer);
@@ -158,7 +166,34 @@ async function rttEnter(){const i=document.getElementById('rtt');
 async function sendCmd(){const i=document.getElementById('cmd');
   const s=await api('/api/command',{text:i.value}); i.value='';
   if(s.message)log(s.message); refresh(s);}
+function showSliderValue(id,label,unit){document.getElementById(label).textContent=document.getElementById(id).value+(unit||'');}
+async function saveAudioSettings(){
+ const s=await api('/api/settings',{mic_gain:Number(document.getElementById('mic-gain').value)/100,output_volume:Number(document.getElementById('output-volume').value)/100,vad_threshold:Number(document.getElementById('vad-threshold').value)});
+ if(s.message)log(s.message);refresh(s);
+}
+function metric(id,value,unit){document.getElementById(id).textContent=value===null||value===undefined?'—':value+(unit||'');}
+function updateDiagnostics(s){
+ const w=s.webrtc||{},a=s.audio_io||{};
+ document.getElementById('diag-state').textContent=(w.transport||'off')+' · '+(w.state||'idle');
+ metric('diag-rtt',w.rtt_ms,' ms');metric('diag-jitter',w.jitter_ms,' ms');
+ const lost=w.packets_lost,recv=w.packets_received;
+ metric('diag-loss',lost===undefined||lost===null?null:(recv>0?(100*lost/(lost+recv)).toFixed(2):lost),'%');
+ const bi=w.bitrate_in_bps,bo=w.bitrate_out_bps;
+ metric('diag-bitrate',bi===undefined&&bo===undefined?null:Math.round(((bi||0)+(bo||0))/1000),' kb/s');
+ document.getElementById('diag-codec').textContent=w.codec||'—';
+ document.getElementById('diag-route').textContent=w.route||'—';
+ document.getElementById('diag-security').textContent=(w.ice_state||'—')+' / '+(w.dtls_state||'—');
+ const yes=v=>v?'✓':'—';
+ document.getElementById('diag-audio').textContent='Mic '+yes(a.microphone)+' · RX '+yes(a.receiving)+' · TX '+yes(a.sending)+' · audio '+yes(a.playback);
+ document.getElementById('diag-note').textContent=w.error||(w.transport!=='webrtc'?'Aktywny transport: '+(w.transport||'brak')+'. Szczegółowe RTCStats wymagają WebRTC.':(w.metrics_available===false?'Backend nie udostępnia pełnych statystyk RTC.':'Pomiary RTCStats odświeżane automatycznie. Brak danych nie jest zerem.'));
+}
 function refresh(s){
+  updateDiagnostics(s);
+  const as=s.audio_settings||{};
+  for(const [id,key,mult] of [['mic-gain','mic_gain',100],['output-volume','output_volume',100],['vad-threshold','vad_threshold',1]]){
+    const el=document.getElementById(id);
+    if(document.activeElement!==el && as[key]!==undefined){el.value=Math.round(as[key]*mult);showSliderValue(id,id+'-value',id==='vad-threshold'?'':'%');}
+  }
   const st=document.getElementById('status');
   st.textContent=s.status_text;
   st.className=s.call_state==='ringing'?'ringing':
@@ -210,6 +245,7 @@ function refresh(s){
   const box=document.getElementById('users'); box.innerHTML='';
   for(const u of s.users){
     const d=document.createElement('div'); d.className='user';
+    d.addEventListener('contextmenu',e=>showContactMenu(e,u));
     const left=document.createElement('div');
     left.innerHTML='<b></b> <span class="meta"></span>';
     left.querySelector('b').textContent=
@@ -224,6 +260,7 @@ function refresh(s){
       w.textContent='💬 Napisz'; w.onclick=()=>chatWith(u.id);
       d.appendChild(w);
     }
+    const more=document.createElement('button');more.textContent='⋯';more.setAttribute('aria-label','Menu kontaktu');more.onclick=e=>showContactMenu({preventDefault:()=>{},clientX:e.clientX,clientY:e.clientY},u);d.appendChild(more);
     box.appendChild(d);
   }
 }
@@ -249,6 +286,11 @@ class GuiBackend:
         self.session: Communicator | None = None
         self.book_mode = BookMode()
         self.audio_note = "audio: sesja jeszcze nieutworzona"
+        self.mic_gain = 1.0
+        self.output_volume = 1.0
+        self.vad_threshold = None
+        self._mic_last_callback = 0.0
+        self._playback_last_write = 0.0
         self._lock = threading.RLock()
         self.telemetry = telemetry
         # Bramka zgody nadawcy właściciela lokalnego: istnieje też
@@ -315,12 +357,19 @@ class GuiBackend:
             return
 
         def on_input(indata, frames, time_info, status):
+            self._mic_last_callback = time.monotonic()
             pcm = bytes(indata)
             if session.voice_isolator is not None:
                 pcm = session.voice_isolator.process(pcm)
+            if self.mic_gain != 1.0:
+                samples = array("h")
+                samples.frombytes(pcm)
+                samples = array("h", (max(-32768, min(32767, round(v * self.mic_gain))) for v in samples))
+                pcm = samples.tobytes()
             session._feed_speech(pcm)
-            if session.config.vad_threshold > 0 and \
-                    rms_level(pcm) < session.config.vad_threshold:
+            threshold = (session.config.vad_threshold if self.vad_threshold is None
+                         else self.vad_threshold)
+            if threshold > 0 and rms_level(pcm) < threshold:
                 return
             # Bramka zgody nadawcy: ramka tylko przy jawnym PTT
             # i zaakceptowanym połączeniu.
@@ -345,11 +394,36 @@ class GuiBackend:
                         except Exception:
                             continue
                         with session._stream_lock:
+                            if self.output_volume != 1.0:
+                                samples = array("h")
+                                samples.frombytes(pcm)
+                                samples = array("h", (max(-32768, min(32767, round(v * self.output_volume))) for v in samples))
+                                pcm = samples.tobytes()
                             output.write(pcm)
+                            self._playback_last_write = time.monotonic()
             except Exception as exc:
                 self.audio_note = f"audio: niedostępne ({exc})"
 
         threading.Thread(target=audio_loop, daemon=True).start()
+
+    def set_audio_settings(self, payload: dict) -> str:
+        """Ustawienia audio lokalnego właściciela; zakresy są ograniczone."""
+        try:
+            if "mic_gain" in payload:
+                value = float(payload["mic_gain"])
+                if not 0.0 <= value <= 2.0: raise ValueError
+                self.mic_gain = value
+            if "output_volume" in payload:
+                value = float(payload["output_volume"])
+                if not 0.0 <= value <= 2.0: raise ValueError
+                self.output_volume = value
+            if "vad_threshold" in payload:
+                value = float(payload["vad_threshold"])
+                if not 0.0 <= value <= 3000.0: raise ValueError
+                self.vad_threshold = value
+        except (TypeError, ValueError):
+            return "Nieprawidłowe ustawienia audio (poza dozwolonym zakresem)."
+        return "Ustawienia audio zastosowane lokalnie."
 
     # -- akcje -----------------------------------------------------
     def set_sender_consent(self, enabled: bool) -> str:
@@ -708,6 +782,8 @@ class GuiBackend:
     def state(self, message: str | None = None) -> dict:
         with self._lock:
             session = self.session
+            webrtc = (session.webrtc_status() if session else
+                      {"transport": "off", "state": "idle"})
             call_state = (session.call.state.value if session
                           else CallState.IDLE.value)
             if session is None:
@@ -744,6 +820,25 @@ class GuiBackend:
                                      and session.transmitting.is_set()),
                 "audio_allowed": bool(session
                                       and session.call.audio_allowed),
+                "webrtc": webrtc,
+                "audio_settings": {
+                    "mic_gain": self.mic_gain,
+                    "output_volume": self.output_volume,
+                    "vad_threshold": (session.config.vad_threshold if self.vad_threshold is None and session else (self.vad_threshold or 0.0)),
+                },
+                "audio_io": {
+                    "microphone": bool(session and self._mic_last_callback
+                                       and time.monotonic() - self._mic_last_callback < 2.0),
+                    "sending": bool(session and session.call.audio_allowed
+                                    and session.webrtc is not None
+                                    and (webrtc.get("packets_sent") or 0) > 0),
+                    "receiving": bool(session and session.call.audio_allowed
+                                      and session.webrtc is not None
+                                      and (webrtc.get("packets_received") or 0) > 0),
+                    "playback": bool(session and self._playback_last_write
+                                     and time.monotonic() - self._playback_last_write < 2.0),
+                    "ptt": bool(session and session.transmitting.is_set()),
+                },
                 "voice_delivery": (
                     {"channel": session.voice_router.preferred,
                      "enabled": session.voice_router.channel(
@@ -839,6 +934,8 @@ def make_handler(backend: GuiBackend):
                     newline=bool(payload.get("newline")))
             elif self.path == "/api/command":
                 message = backend.command(payload.get("text", ""))
+            elif self.path == "/api/settings":
+                message = backend.set_audio_settings(payload)
             else:
                 self._send(404, "{}", "application/json")
                 return

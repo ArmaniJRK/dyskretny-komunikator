@@ -1,3 +1,14 @@
+## 2026-12-24 — GUI: diagnostyka WebRTC i sterowanie audio
+
+- Dodano panel jakości połączenia: RTT, jitter, utrata pakietów, kodek, bitrate, trasa P2P/TURN oraz stany ICE/DTLS. Wartości są pobierane z RTCStats; brak próbki jest pokazywany jako „—”, a bitrate wymaga dwóch odczytów.
+- Dodano status torów audio oraz suwaki lokalnego wzmocnienia mikrofonu, głośności odtwarzania i progu VAD. Ustawienia mają ograniczone zakresy i działają lokalnie.
+- Odświeżono responsywny wygląd GUI, hierarchię przycisków i dodano menu kontekstowe kontaktu z akcjami połączenia, wiadomości i kopiowania ID.
+- Ograniczenia: statystyki szczegółowe są dostępne wyłącznie dla aktywnego transportu aiortc i zależą od danych raportowanych przez przeglądarkowy stos RTC; prawdziwe testy NAT/TURN wymagają skonfigurowanego serwera i dwóch urządzeń.
+
+## 2026-12-24 — Jarvis / WebRTC (testy)
+
+- Dodano testy brzegowe mostu PCM: niepełne ramki, backpressure i odrzucanie najstarszych ramek, izolacja sesji oraz błąd transportu. Zakres i ograniczenia testów opisano w `docs/JARVIS_WEBRTC_TESTS.md`.
+
 # Changelog — Dyskretny komunikator głosowy
 
 [English version](CHANGELOG.en.md)

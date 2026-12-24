@@ -34,6 +34,13 @@ class FakePeer:
         self.audio_frames = []
         self.texts = []
         self.closed = False
+        self.stats_snapshot = {
+            "ice_state": "connected", "dtls_state": "connected",
+            "rtt_ms": 42.5, "jitter_ms": 8.0, "packets_lost": 2,
+            "packets_received": 198, "packets_sent": 205,
+            "codec": "audio/opus", "bitrate_in_bps": 24000,
+            "bitrate_out_bps": 26000, "route": "P2P",
+        }
         self.offers = 0
         self.answers = 0
 
@@ -65,6 +72,9 @@ class FakePeer:
 
     def send_text(self, text):
         self.texts.append(text)
+
+    def get_stats(self):
+        return dict(self.stats_snapshot)
 
     def close(self):
         self.closed = True
@@ -150,6 +160,16 @@ class WebRtcTransportTests(unittest.TestCase):
         return WebRtcTransport("bakita", **kwargs)
 
     # -- konfiguracja: żaden obcy serwer domyślnie -------------------------
+
+    def test_stats_expose_real_backend_snapshot(self):
+        transport = self.make_transport(explicit_consent=True)
+        self.assertTrue(transport.start_offer())
+        stats = transport.stats()
+        self.assertTrue(stats["metrics_available"])
+        self.assertEqual(stats["rtt_ms"], 42.5)
+        self.assertEqual(stats["jitter_ms"], 8.0)
+        self.assertEqual(stats["route"], "P2P")
+        self.assertEqual(stats["codec"], "audio/opus")
 
     def test_no_default_stun_turn_or_signaling_server(self):
         config = WebRtcConfig()
