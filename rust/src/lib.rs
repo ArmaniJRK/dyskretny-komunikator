@@ -75,3 +75,5 @@ pub mod fish_audio;
 pub mod offline_heartbeat;
 
 pub mod android_ffi;
+
+pub mod kotlin_compat;
