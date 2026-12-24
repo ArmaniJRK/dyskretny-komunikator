@@ -1,3 +1,7 @@
+## 2026-12-24 — Jarvis / WebRTC (tests)
+
+- Added PCM bridge edge-case tests: incomplete frames, backpressure and oldest-frame dropping, session isolation, and transport failure. Test coverage and limitations are documented in `docs/JARVIS_WEBRTC_TESTS.en.md`.
+
 # Changelog — Discreet voice communicator
 
 [Wersja polska](CHANGELOG.md)

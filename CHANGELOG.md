@@ -1,3 +1,7 @@
+## 2026-12-24 — Jarvis / WebRTC (testy)
+
+- Dodano testy brzegowe mostu PCM: niepełne ramki, backpressure i odrzucanie najstarszych ramek, izolacja sesji oraz błąd transportu. Zakres i ograniczenia testów opisano w `docs/JARVIS_WEBRTC_TESTS.md`.
+
 # Changelog — Dyskretny komunikator głosowy
 
 [English version](CHANGELOG.en.md)
