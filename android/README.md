@@ -162,3 +162,8 @@ znaków). Strona Python ma używać domyślnego kodeka Opus
 w Pythonie wysyła surowy PCM bez prefiksu i nie jest zgodny
 z tym formatem). Backend WebRTC rdzenia nie jest wstrzyknięty
 w aplikacji Android (transport to UDP jak wyżej).
+
+
+## Interfejs Android
+
+Wersja Android korzysta z ciemnej, leśnozielonej palety z miętowymi akcentami, zaokrąglonymi polami i przyciskami, kartami statusu i kontaktów oraz własną ikoną aplikacji. Interfejs zachowuje dotychczasowe akcje połączeń, PTT, książki adresowej, identyfikatorów i transportów, RTT, chatbota oraz ustawień audio. To przeprojektowanie wizualne istniejącego ekranu; nie dodaje niezaimplementowanych kart ani nowych protokołów.
