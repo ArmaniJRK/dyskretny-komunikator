@@ -541,9 +541,9 @@ root.addView(label("Ja i sieć"))
 
         root.addView(label("Fish Audio — głos Jarvisa (próbka tylko w sesji)"))
         root.addView(TextView(this).apply {
-            text = "Przeczytaj na głos ten tekst podczas nagrania (maks. 120 s):\\n\\n" +
+            text = "Przeczytaj na głos ten tekst podczas nagrania (maks. 120 s):\n\n" +
                 fishAudio.promptFor(book.selfUser.displayName ?: book.selfUser.id) +
-                "\\n\\nPróbka pozostaje w RAM i jest kasowana po restarcie aplikacji lub zmianie profilu."
+                "\n\nPróbka pozostaje w RAM i jest kasowana po restarcie aplikacji lub zmianie profilu."
         })
         val fishKeyField = field("klucz API Fish Audio", password = true)
         val fishConsent = CheckBox(this).apply {
