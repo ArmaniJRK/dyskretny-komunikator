@@ -73,7 +73,7 @@
 
 #[path = "fish_audio.rdza"] pub mod fish_audio;
 
-pub mod offline_heartbeat;
+#[path = "offline_heartbeat.rdza"] pub mod offline_heartbeat;
 
 #[path = "android_ffi.rdza"] pub mod android_ffi;
 
