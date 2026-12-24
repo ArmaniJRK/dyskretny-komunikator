@@ -58,11 +58,10 @@ impl<F:FnMut(&EphemeralHeartbeat)->Result<(),String>> DirectLink for CallbackDir
 }
 /// Check consent and friend status before exactly one attempt. A failed
 /// link is never queued or retried.
-pub fn send_heartbeat_once<F>(
+pub fn send_heartbeat_once(
     book:&crate::address_book::AddressBook,peer_id:&str,position:Position,link:&mut dyn DirectLink,
     consent:bool,now:f64,
-)->Result<EphemeralHeartbeat,HeartbeatError>
-where F:FnMut(&EphemeralHeartbeat)->Result<(),String> {
+)->Result<EphemeralHeartbeat,HeartbeatError> {
     if !consent {return Err(HeartbeatError::ConsentRequired);}
     let peer=book.users.get(&peer_id.to_lowercase()).ok_or(HeartbeatError::NotFriend)?;
     if !peer.can_connect() {return Err(HeartbeatError::NotFriend);}
