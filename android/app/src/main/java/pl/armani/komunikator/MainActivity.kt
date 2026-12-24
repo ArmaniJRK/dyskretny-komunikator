@@ -1200,7 +1200,7 @@ root.addView(label("Ja i sieć"))
                 synchronized(callLock) {
                     if (!RustCore.canTransmitAudio(
                             session.state == CallState.ACTIVE,
-                            session.state == CallState.ACTIVE,
+                            session.senderConsentActive,
                         )
                     ) throw IllegalStateException("Rust core zablokował audio przed akceptacją.")
                     session.sendAudioFrame(frame)
