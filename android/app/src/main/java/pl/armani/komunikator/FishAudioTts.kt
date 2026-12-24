@@ -54,7 +54,7 @@ class FishAudioTts {
             AudioRecord(MediaRecorder.AudioSource.MIC, rate, AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuffer, rate * 2))
         } catch (e: Exception) {
-            onFinished(false, "Nie można uruchomić mikrofonu (\${e.javaClass.simpleName}).")
+            onFinished(false, "Nie można uruchomić mikrofonu (${e.javaClass.simpleName}).")
             return
         }
         if (audioRecord.state != AudioRecord.STATE_INITIALIZED) {
@@ -79,14 +79,14 @@ class FishAudioTts {
                 val data = pcm.toByteArray()
                 if (data.size >= rate * 2) {
                     sampleWav = wav(data, rate)
-                    onFinished(true, "Próbka nagrana (\${data.size / (rate * 2)} s). Jest tylko w pamięci aplikacji.")
+                    onFinished(true, "Próbka nagrana (${data.size / (rate * 2)} s). Jest tylko w pamięci aplikacji.")
                 } else {
                     sampleWav = null
                     onFinished(false, "Nagranie za krótkie. Spróbuj ponownie.")
                 }
             } catch (e: Exception) {
                 sampleWav = null
-                onFinished(false, "Błąd nagrywania (\${e.javaClass.simpleName}).")
+                onFinished(false, "Błąd nagrywania (${e.javaClass.simpleName}).")
             } finally {
                 recording = false
                 isRecording = false
@@ -136,7 +136,7 @@ class FishAudioTts {
     }
 
     private fun sampleText(name: String): String =
-        "Cześć, tu \${name.ifBlank { "użytkownik" }}. To jest próbka mojego głosu do syntezy mowy. " +
+        "Cześć, tu ${name.ifBlank { "użytkownik" }}. To jest próbka mojego głosu do syntezy mowy. " +
             "Mówię spokojnie i wyraźnie, tak jak rozmawiam na co dzień. " +
             "Dyskretny komunikator, połącz, odbierz, rozłącz. Dziękuję."
 
