@@ -24,8 +24,9 @@ jobs:
           targets: aarch64-linux-android
       - name: Install Android NDK
         run: |
-          yes | sdkmanager --licenses
-          sdkmanager "ndk;27.0.12077973"
+          SDKMANAGER="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/16.0/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses
+          "$SDKMANAGER" "ndk;27.0.12077973"
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
       - uses: gradle/actions/setup-gradle@v4
