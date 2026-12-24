@@ -431,3 +431,28 @@ transport on JVM, Rust does not port it without crates):
 
 This is not a complete 1:1 port of all the Python — it is the
 core with the same safety rules, ready to grow.
+
+
+## Additional rule-by-rule ports (stage 1)
+
+The following Rust modules mirror rules from the corresponding Python modules and have parity tests:
+
+| Python | Rust | Scope |
+|---|---|---|
+| `opus_codec.py` | `src/opus_codec.rs` | Codec prefix, PCM16 16 kHz/20 ms frame, PCM fallback, decoder-error behavior; real Opus through a backend adapter. |
+| `speech_commands.py` | `src/speech_commands.rs` | Streaming ASR adapter, shared command parser, speaker verification before execution. Vosk backend must be connected separately. |
+| `sat_telephony.py` | `src/sat_telephony.rs` | Iridium/Globalstar/Inmarsat/Thuraya, E.164 validation, ISN/ESN/MEID and LEO/GEO latency. |
+| `tor_transport.py` | `src/tor_transport.rs` | SOCKS5 without auth, .onion addresses, TCP length+payload framing, bounds and exact reads. |
+| `offline_heartbeat.py` | `src/offline_heartbeat.rs` | Geospatial math, 30 s TTL, friend+consent, one live send with no queue or retry. |
+| `voice_clone.py` | `src/fish_audio.rs` + `src/voice.rs` | Fish Audio MessagePack, RAM-only WAV sample, 120 s cap, consent, MP3 and ffmpeg MP3→PCM adapter. |
+
+Rust is still a staged port, not yet a complete replacement for the entire Python environment. Remaining modules requiring a separate port or adapter include GUI (`gui.py`), X25519 pairing (`pairing.py`), voice profile/embedding (`voice_profiles.py`), a real WebRTC stack (`webrtc_transport.py`), Vosk/Piper/Opus backends, radio dispatch (`mindshare_dispatch.py`), IoT defense (`iot_defense.py`) and hardware integrations. A fake backend is not represented as a real transport, and a trait interface is not a finished backend.
+
+Tests for the ported rules:
+
+```bash
+cd rust
+cargo test --offline
+```
+
+The Fish Audio network adapter `CurlFishAudioTransport` requires the `curl` executable; MP3-to-PCM conversion requires `ffmpeg`. The library does not write the API key or voice sample to disk. A real microphone and Vosk backend are separate adapters.

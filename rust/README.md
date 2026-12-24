@@ -419,3 +419,28 @@ Rust ma go nieprzeportowanego bez crates):
 
 To nie jest kompletny port 1:1 całego Pythona — to rdzeń
 z tymi samymi regułami bezpieczeństwa, gotowy do rozbudowy.
+
+
+## Dodatkowe porty reguła-po-regule (etap 1)
+
+Poniższe moduły Rust odwzorowują reguły odpowiednich modułów Python i mają testy parzystości:
+
+| Python | Rust | Zakres |
+|---|---|---|
+| `opus_codec.py` | `src/opus_codec.rs` | Prefiks kodeka, ramka PCM16 16 kHz/20 ms, fallback PCM, zachowanie przy błędzie dekodera; rzeczywisty Opus przez adapter backendu. |
+| `speech_commands.py` | `src/speech_commands.rs` | Strumieniowy adapter ASR, ten sam parser komend, weryfikacja mówcy przed wykonaniem. Backend Vosk trzeba podłączyć osobno. |
+| `sat_telephony.py` | `src/sat_telephony.rs` | Iridium/Globalstar/Inmarsat/Thuraya, walidacja E.164, ISN/ESN/MEID i opóźnienie LEO/GEO. |
+| `tor_transport.py` | `src/tor_transport.rs` | SOCKS5 bez auth, adres .onion, ramkowanie TCP długość+payload, limity i dokładny odczyt. |
+| `offline_heartbeat.py` | `src/offline_heartbeat.rs` | Geometria, TTL 30 s, znajomy+zgoda, jedno żywe wysłanie bez kolejki i retry. |
+| `voice_clone.py` | `src/fish_audio.rs` + `src/voice.rs` | Fish Audio MessagePack, próbka WAV tylko w RAM, limit 120 s, zgoda, MP3 oraz adapter MP3→PCM przez ffmpeg. |
+
+Rust nadal jest portem etapowym, a nie pełnym zamiennikiem całego środowiska Python. Pozostałe moduły wymagające osobnego portu lub adaptera: GUI (`gui.py`), X25519 i parowanie (`pairing.py`), profil/embedding głosu (`voice_profiles.py`), rzeczywisty stos WebRTC (`webrtc_transport.py`), backendy Vosk/Piper/Opus, dispatch radiowy (`mindshare_dispatch.py`), obrona IoT (`iot_defense.py`) oraz integracje sprzętowe. Nie udajemy, że fake backend jest prawdziwym transportem ani że interfejs trait oznacza gotowy backend.
+
+Testy portowanych reguł:
+
+```bash
+cd rust
+cargo test --offline
+```
+
+Dla Fish Audio adapter sieciowy `CurlFishAudioTransport` wymaga dostępnego programu `curl`; konwersja MP3 do PCM wymaga `ffmpeg`. Biblioteka nie zapisuje klucza API ani próbki głosu na dysku. Rzeczywisty backend mikrofonu i Vosk jest osobnym adapterem.
