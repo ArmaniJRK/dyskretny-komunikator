@@ -807,7 +807,7 @@ root.addView(label("Ja i sieć"))
             val selected = selectedPeerId?.let {
                 "Wybrany: ${displayName(it)} ($it). "
             } ?: "Nikt nie wybrany. "
-            statusView.text = "Stan: $stateText\n$selected" +
+            statusView.text = "Stan: $stateText\n$selected" +\n                "Rust core: " + (if (RustCore.isLoaded) "aktywny (protokół ${RustCore.protocolVersion})" else "brak — fallback Kotlin") + "\n" +
                 "Kodek: " + when {
                     !settings.preferOpus -> "PCM (Opus wyłączony)"
                     opus.opusAvailable -> "Opus (MediaCodec), fallback PCM"
