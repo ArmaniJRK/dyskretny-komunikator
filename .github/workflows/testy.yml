@@ -1,5 +1,11 @@
 name: Testy
-on: [push, pull_request]
+on:
+  pull_request:
+  push:
+    branches: [main]
+concurrency:
+  group: testy-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   testy:
     runs-on: ubuntu-latest

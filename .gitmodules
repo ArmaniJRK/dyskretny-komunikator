@@ -1,0 +1,7 @@
+[submodule "jarvis"]
+	path = jarvis
+	url = https://github.com/mmAbdelhay/jarvis.git
+
+[submodule "jarvis-arc"]
+	path = jarvis-arc
+	url = https://github.com/mmAbdelhay/jarvis.git

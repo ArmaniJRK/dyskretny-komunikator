@@ -425,7 +425,41 @@ class MainActivity : Activity() {
         
         
         
-        root.addView(button("POKAZ MOJ MAC") { Thread { try { val ifs = java.net.NetworkInterface.getNetworkInterfaces(); for (ni in ifs) { val mac = ni.hardwareAddress; if (mac != null) { val m = mac.joinToString(":") { "%02X".format(it) }; runOnUiThread { log("MOJ MAC: " + ni.name + " = " + m) } } }; runOnUiThread { log("Randomizacja MAC: Android 10+ sam losuje MAC do WiFi - sprawdz w Ustawienia > WiFi > Twoja siec > Prywatnosc") } } catch (e: Exception) { runOnUiThread { log("MAC blad: " + e.message) } } }.start() })
+        root.addView(label("MAC CHANGER — prywatność Wi‑Fi"))
+        val macCandidateView = TextView(this).apply {
+            text = "Wygenerowany adres: —\nStatus: brak zmiany interfejsu"
+            textSize = 15f
+            setTextColor(Color.rgb(169, 255, 197))
+            setPadding(uiDp(14), uiDp(12), uiDp(14), uiDp(12))
+            background = uiShape(Color.rgb(19, 48, 37), Color.rgb(54, 105, 75))
+        }
+        root.addView(macCandidateView)
+        root.addView(button("⟳ LOSUJ NOWY MAC") {
+            val candidate = MacChanger.generateCandidate()
+            macCandidateView.text = "Nowy kandydat: $candidate\nStatus: wygenerowany lokalnie — NIE zastosowany"
+            log("MAC candidate: $candidate (lokalny, nieustawiony)")
+        })
+        root.addView(button("KLONUJ MAC — WYBIERZ URZĄDZENIE") {
+            val message = "Wybierz urządzenie w ustawieniach Bluetooth, aby sprawdzić jego identyfikator. Uwaga: adres Bluetooth nie jest adresem MAC Wi‑Fi i nie można go bezpiecznie przenieść na interfejs Wi‑Fi. Android zarządza własnym losowym MAC per sieć; ta aplikacja nie podszywa się pod inne urządzenia."
+            android.app.AlertDialog.Builder(this)
+                .setTitle("Profil MAC — urządzenie źródłowe")
+                .setMessage(message)
+                .setPositiveButton("OTWÓRZ BLUETOOTH") { _, _ ->
+                    try {
+                        startActivity(android.content.Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS))
+                    } catch (e: Exception) {
+                        log("Nie można otworzyć ustawień Bluetooth: ${e.message}")
+                    }
+                }
+                .setNegativeButton("ANULUJ", null)
+                .show()
+        })
+        root.addView(TextView(this).apply {
+            text = "Android 10+ zarządza losowym MAC per sieć Wi‑Fi. Zwykła aplikacja nie może wymusić zmiany MAC interfejsu. W ustawieniach sieci wybierz Prywatność → Użyj losowego MAC. Wynik generatora powyżej jest tylko kandydatem."
+            textSize = 12f
+            setTextColor(Color.LTGRAY)
+            setPadding(uiDp(8), uiDp(6), uiDp(8), uiDp(10))
+        })
 root.addView(button("STRAZNIK - POKAZ BEZ HASLA") { Thread { GuardianAgent.scanOwnNetwork { m -> runOnUiThread { log(m) } } }.start() })
 root.addView(button("WYLICZ CO SIE DA") {
             val src = friendNetworkId.text.toString()
@@ -808,6 +842,7 @@ root.addView(label("Ja i sieć"))
                 "Wybrany: ${displayName(it)} ($it). "
             } ?: "Nikt nie wybrany. "
             statusView.text = "Stan: $stateText\n$selected" +
+                "Rust core: " + (if (RustCore.isLoaded) "aktywny (protokół ${RustCore.protocolVersion})" else "brak — fallback Kotlin") + "\n" +
                 "Kodek: " + when {
                     !settings.preferOpus -> "PCM (Opus wyłączony)"
                     opus.opusAvailable -> "Opus (MediaCodec), fallback PCM"
@@ -1033,8 +1068,15 @@ root.addView(label("Ja i sieć"))
     private fun sessionFor(peerId: String): Session = synchronized(callLock) {
         sessions[peerId]?.let { existing ->
             // Książka mogła się zmienić: reguła obowiązuje zawsze.
-            book.requireFriend(peerId)
+            val peer = book.requireFriend(peerId)
+            if (!RustCore.canConnect(peer.relation, peer.enabled)) {
+                throw IllegalStateException("Rust core odrzucił połączenie: wymagany aktywny znajomy.")
+            }
             return@synchronized existing
+        }
+        val peer = book.requireFriend(peerId)
+        if (!RustCore.canConnect(peer.relation, peer.enabled)) {
+            throw IllegalStateException("Rust core odrzucił połączenie: wymagany aktywny znajomy.")
         }
         val transport = transports.getOrPut(peerId) {
             UdpTransport(
@@ -1189,7 +1231,14 @@ root.addView(label("Ja i sieć"))
             // Bramki rdzenia: zgoda nadawcy + akceptacja odbiorcy.
             // Wyjątek = ramka nie wychodzi (np. rozłączenie w trakcie).
             try {
-                synchronized(callLock) { session.sendAudioFrame(frame) }
+                synchronized(callLock) {
+                    if (!RustCore.canTransmitAudio(
+                            session.state == CallState.ACTIVE,
+                            session.senderConsentActive,
+                        )
+                    ) throw IllegalStateException("Rust core zablokował audio przed akceptacją.")
+                    session.sendAudioFrame(frame)
+                }
             } catch (ignored: Exception) {
                 // Cisza zamiast spamu w dzienniku co 20 ms.
             }
@@ -1350,7 +1399,13 @@ root.addView(label("Ja i sieć"))
         val peeked = PacketCrypto.peek(data, length) ?: return
         val senderId = peeked.first
         val friend = try {
-            synchronized(callLock) { book.requireFriend(senderId) }
+            synchronized(callLock) {
+                val verified = book.requireFriend(senderId)
+                if (!RustCore.canConnect(verified.relation, verified.enabled)) {
+                    throw IllegalArgumentException("Rust core odrzucił nadawcę.")
+                }
+                verified
+            }
         } catch (error: Exception) {
             return // obcy/kontakt/disabled: cisza
         }

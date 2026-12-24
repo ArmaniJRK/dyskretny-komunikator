@@ -1,0 +1,10 @@
+[package]
+name = "rdzac"
+version = "0.1.0"
+edition = "2021"
+description = "RDZA source compiler driver for Rust-compatible .rdza files"
+license = "MIT"
+
+[[bin]]
+name = "rdzac"
+path = "src/main.rs"

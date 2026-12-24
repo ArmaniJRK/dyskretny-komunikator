@@ -1,0 +1,31 @@
+name: RDZA and Rust CI
+concurrency:
+  group: rdza-rust-${{ github.ref }}
+  cancel-in-progress: true
+on:
+  pull_request:
+    paths:
+      - "rdza/**"
+      - "rust/**"
+      - ".github/workflows/rdza-rust-ci.yml"
+  push:
+    branches: [main]
+    paths:
+      - "rdza/**"
+      - "rust/**"
+      - ".github/workflows/rdza-rust-ci.yml"
+
+jobs:
+  rust-core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run Rust and Kotlin-port tests
+        run: cargo test --manifest-path rust/Cargo.toml --offline
+      - name: Build RDZA compiler
+        run: cargo build --manifest-path rdza/Cargo.toml --release
+      - name: Compile and run .rdza source
+        run: |
+          cargo run --manifest-path rdza/Cargo.toml -- rdza/examples/hello.rdza -o /tmp/rdza-hello
+          /tmp/rdza-hello

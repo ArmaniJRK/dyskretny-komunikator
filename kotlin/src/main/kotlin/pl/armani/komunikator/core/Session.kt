@@ -125,6 +125,10 @@ class Session(
     val audioAllowed: Boolean
         get() = call.audioAllowed
 
+    /** Read-only view for the Android JNI policy bridge; cannot grant consent. */
+    val senderConsentActive: Boolean
+        get() = senderCallConsent
+
     /**
      * Dzwonienie do znajomego. Domyślnie jawna komenda zadzwon =
      * zgoda na tę jedną transmisję. [TransmissionOrigin.AUTOMATIC]

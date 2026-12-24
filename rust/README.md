@@ -444,3 +444,11 @@ cargo test --offline
 ```
 
 Dla Fish Audio adapter sieciowy `CurlFishAudioTransport` wymaga dostępnego programu `curl`; konwersja MP3 do PCM wymaga `ffmpeg`. Biblioteka nie zapisuje klucza API ani próbki głosu na dysku. Rzeczywisty backend mikrofonu i Vosk jest osobnym adapterem.
+
+## Kotlin to Rust and RDZA
+
+The Kotlin/JVM core has Rust counterparts for the address book, calls, commands, IDs, RTT, consent, sessions, telemetry, thoughts, transport, voice, WebRTC (policy/backend trait), XCAP and the additional Python-to-Rust modules. The Kotlin CallManager state machine port preserving state names and transitions is in src/kotlin_compat.rdza. The Android JNI bridge is in src/android_ffi.rdza.
+
+.rdza is the project's source extension for Rust syntax; rdzac invokes rustc. The two new modules are loaded from .rdza through #[path], and Rust tests cover their rules. Cargo still needs small crate entry points lib.rs/main.rs.
+
+Android loads the Rust library and uses it as an additional friend+enabled and accepted-call gate. Kotlin remains the UI and safe fallback. This does not claim that the entire Android UI has been replaced by Rust: that is a separate stage. WebRTC, Vosk/Opus and hardware adapters still need real implementations.

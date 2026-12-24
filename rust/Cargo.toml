@@ -8,4 +8,7 @@ license = "MIT"
 # Tylko biblioteka standardowa: bez zależności z crates.io, więc
 # projekt kompiluje się offline. Kryptografia sieciowa (AES-GCM,
 # X25519) nie jest jeszcze przeportowana — patrz README.md.
+[lib]
+crate-type = ["rlib", "cdylib"]
+
 [dependencies]
