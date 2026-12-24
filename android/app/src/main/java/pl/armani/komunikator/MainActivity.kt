@@ -425,7 +425,33 @@ class MainActivity : Activity() {
         
         
         
-        root.addView(button("POKAZ MOJ MAC") { Thread { try { val ifs = java.net.NetworkInterface.getNetworkInterfaces(); for (ni in ifs) { val mac = ni.hardwareAddress; if (mac != null) { val m = mac.joinToString(":") { "%02X".format(it) }; runOnUiThread { log("MOJ MAC: " + ni.name + " = " + m) } } }; runOnUiThread { log("Randomizacja MAC: Android 10+ sam losuje MAC do WiFi - sprawdz w Ustawienia > WiFi > Twoja siec > Prywatnosc") } } catch (e: Exception) { runOnUiThread { log("MAC blad: " + e.message) } } }.start() })
+        root.addView(label("MAC CHANGER — prywatność Wi‑Fi"))
+        val macCandidateView = TextView(this).apply {
+            text = "Wygenerowany adres: —\\nStatus: brak zmiany interfejsu"
+            textSize = 15f
+            setTextColor(Color.rgb(169, 255, 197))
+            setPadding(uiDp(14), uiDp(12), uiDp(14), uiDp(12))
+            background = uiShape(Color.rgb(19, 48, 37), Color.rgb(54, 105, 75))
+        }
+        root.addView(macCandidateView)
+        root.addView(button("⟳ LOSUJ NOWY MAC") {
+            val candidate = MacChanger.generateCandidate()
+            macCandidateView.text = "Nowy kandydat: $candidate\\nStatus: wygenerowany lokalnie — NIE zastosowany"
+            log("MAC candidate: $candidate (lokalny, nieustawiony)")
+        })
+        root.addView(button("USTAWIENIA PRYWATNOŚCI WI‑FI") {
+            try {
+                startActivity(android.content.Intent(android.provider.Settings.ACTION_WIFI_SETTINGS))
+            } catch (e: Exception) {
+                log("Nie można otworzyć ustawień Wi‑Fi: ${e.message}")
+            }
+        })
+        root.addView(TextView(this).apply {
+            text = "Android 10+ zarządza losowym MAC per sieć Wi‑Fi. Zwykła aplikacja nie może wymusić zmiany MAC interfejsu. W ustawieniach sieci wybierz Prywatność → Użyj losowego MAC. Wynik generatora powyżej jest tylko kandydatem."
+            textSize = 12f
+            setTextColor(Color.LTGRAY)
+            setPadding(uiDp(8), uiDp(6), uiDp(8), uiDp(10))
+        })
 root.addView(button("STRAZNIK - POKAZ BEZ HASLA") { Thread { GuardianAgent.scanOwnNetwork { m -> runOnUiThread { log(m) } } }.start() })
 root.addView(button("WYLICZ CO SIE DA") {
             val src = friendNetworkId.text.toString()
