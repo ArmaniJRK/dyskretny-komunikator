@@ -1795,8 +1795,19 @@ root.addView(label("Ja i sieć"))
         chatbotExecutor.execute {
             try {
                 val reply = bot.ask(text, token)
+                val replyText = reply.displayText()
+                if (fishAudio.isConfigured && replyText.isNotBlank()) {
+                    try {
+                        val audioBytes = fishAudio.synthesizeMp3(replyText)
+                        val audioFile = File(cacheDir, "fish-audio-session.mp3")
+                        audioFile.writeBytes(audioBytes)
+                        runOnUiThread { playFishAudio(audioFile) }
+                    } catch (voiceError: Exception) {
+                        log("Fish Audio niedostępne: ${voiceError.message ?: voiceError.javaClass.simpleName}; odpowiedź pozostaje tekstowa.")
+                    }
+                }
                 runOnUiThread {
-                    chatbotTranscript.append(reply.displayText()).append("\n\n")
+                    chatbotTranscript.append(replyText).append("\n\n")
                     chatbotAnswerView.text = chatbotTranscript.toString()
                 }
                 log("Ja -> chatbot (bot): $text")
