@@ -88,6 +88,8 @@ class MainActivity : Activity() {
     // Jedna bramka zgody nadawcy dla sesji i chatbota właściciela.
     private val consent = SenderConsent()
     private var chatbot: Chatbot? = null
+    private val chatbotExecutor = Executors.newSingleThreadExecutor()
+    private val chatbotTranscript = StringBuilder()
 
     private val callLock = Any()
     private val sessions = mutableMapOf<String, Session>()
@@ -173,6 +175,7 @@ class MainActivity : Activity() {
         mediaSession?.release()
         tts?.shutdown()
         controlExecutor.shutdownNow()
+        chatbotExecutor.shutdownNow()
         super.onDestroy()
     }
 
@@ -1722,6 +1725,7 @@ root.addView(label("Ja i sieć"))
             }
         } else {
             bot.disable()
+            chatbotTranscript.clear()
             chatbotAnswerView.text = ""
             log("chatbot wylacz. Historia rozmowy z botem wyczyszczona.")
         }
@@ -1739,25 +1743,26 @@ root.addView(label("Ja i sieć"))
             log("Chatbot: ${error.message}")
             return
         }
-        chatbotAnswerView.text = "[Chatbot (bot, nie człowiek)] myśli…"
-        Thread {
+        chatbotTranscript.append("Ty: ").append(text.trim()).append("\n")
+        chatbotAnswerView.text = chatbotTranscript.toString() +
+            "\n[Chatbot (bot, nie człowiek)] myśli…"
+        chatbotExecutor.execute {
             try {
                 val reply = bot.ask(text, token)
                 runOnUiThread {
-                    chatbotAnswerView.text = reply.displayText()
+                    chatbotTranscript.append(reply.displayText()).append("\n\n")
+                    chatbotAnswerView.text = chatbotTranscript.toString()
                 }
                 log("Ja -> chatbot (bot): $text")
             } catch (error: Exception) {
                 runOnUiThread {
-                    chatbotAnswerView.text =
-                        "[Chatbot (bot, nie człowiek)] ${error.message}"
+                    chatbotTranscript.append("[Błąd chatbota] ")
+                        .append(error.message ?: "Nieznany błąd")
+                        .append("\n\n")
+                    chatbotAnswerView.text = chatbotTranscript.toString()
                 }
             }
-            refreshStatus()
-        }.apply {
-            name = "komunikator-chatbot"
-            isDaemon = true
-            start()
+            handler.post { refreshStatus() }
         }
     }
 

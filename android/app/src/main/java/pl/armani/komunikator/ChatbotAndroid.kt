@@ -138,10 +138,35 @@ class HttpURLConnectionChatbotBackend(
     }
 
     private fun extractContent(body: String): String? = try {
-        JSONObject(body)
-            .optJSONObject("message")
-            ?.optString("content")
-            ?.ifEmpty { null }
+        val json = JSONObject(body)
+
+        // DeepSeek udostępnia API zgodne z OpenAI:
+        // { "choices": [ { "message": { "content": "..." } } ] }.
+        // Ollama zwraca natomiast { "message": { "content": "..." } }.
+        val openAiContent = json.optJSONArray("choices")
+            ?.optJSONObject(0)
+            ?.optJSONObject("message")
+            ?.opt("content")
+        val ollamaContent = json.optJSONObject("message")?.opt("content")
+
+        val content = openAiContent ?: ollamaContent
+        when (content) {
+            is String -> content.trim().ifEmpty { null }
+            is org.json.JSONArray -> {
+                // Nowsze endpointy OpenAI-compatible mogą zwracać
+                // content jako listę bloków tekstowych.
+                val parts = buildString {
+                    for (i in 0 until content.length()) {
+                        val part = content.optJSONObject(i) ?: continue
+                        if (part.optString("type") == "text") {
+                            append(part.optString("text"))
+                        }
+                    }
+                }.trim()
+                parts.ifEmpty { null }
+            }
+            else -> null
+        }
     } catch (error: Exception) {
         null
     }
