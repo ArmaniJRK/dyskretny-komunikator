@@ -609,6 +609,12 @@ root.addView(label("Ja i sieć"))
 
     private fun styleUiTree(view: View) {
         when (view) {
+            is Switch -> {
+                view.setTextColor(Color.rgb(220, 239, 226))
+                view.thumbTintList = android.content.res.ColorStateList.valueOf(Color.rgb(91, 220, 145))
+                view.trackTintList = android.content.res.ColorStateList.valueOf(Color.rgb(62, 105, 80))
+            }
+            is CheckBox -> view.setTextColor(Color.rgb(220, 239, 226))
             is Button -> {
                 view.isAllCaps = false
                 view.textSize = 14f
@@ -626,12 +632,6 @@ root.addView(label("Ja i sieć"))
                 view.setHintTextColor(Color.rgb(129, 157, 143))
                 view.background = uiShape(Color.rgb(19, 43, 35), Color.rgb(48, 91, 69))
             }
-            is Switch -> {
-                view.setTextColor(Color.rgb(220, 239, 226))
-                view.thumbTintList = android.content.res.ColorStateList.valueOf(Color.rgb(91, 220, 145))
-                view.trackTintList = android.content.res.ColorStateList.valueOf(Color.rgb(62, 105, 80))
-            }
-            is CheckBox -> view.setTextColor(Color.rgb(220, 239, 226))
             is Spinner -> view.background = uiShape(Color.rgb(19, 43, 35), Color.rgb(48, 91, 69))
             is TextView -> {
                 if (view.tag != "section" && view.tag != "brand" &&
