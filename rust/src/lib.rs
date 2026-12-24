@@ -49,28 +49,28 @@
 //! ROOT_PERMISSION w cudzym systemie; przykłady z imieniem
 //! Armani to tylko przykładowy lokalny użytkownik.
 
-pub mod address_book;
-pub mod call;
-pub mod chatbot;
-pub mod commands;
-pub mod network_id;
-pub mod rtt;
-pub mod sender_consent;
-pub mod session;
-pub mod telemetry;
-pub mod thought;
-pub mod transport;
-pub mod voice;
-pub mod voice_delivery;
-pub mod webrtc;
-pub mod xcap;
+#[path = "address_book.rdza"] pub mod address_book;
+#[path = "call.rdza"] pub mod call;
+#[path = "chatbot.rdza"] pub mod chatbot;
+#[path = "commands.rdza"] pub mod commands;
+#[path = "network_id.rdza"] pub mod network_id;
+#[path = "rtt.rdza"] pub mod rtt;
+#[path = "sender_consent.rdza"] pub mod sender_consent;
+#[path = "session.rdza"] pub mod session;
+#[path = "telemetry.rdza"] pub mod telemetry;
+#[path = "thought.rdza"] pub mod thought;
+#[path = "transport.rdza"] pub mod transport;
+#[path = "voice.rdza"] pub mod voice;
+#[path = "voice_delivery.rdza"] pub mod voice_delivery;
+#[path = "webrtc.rdza"] pub mod webrtc;
+#[path = "xcap.rdza"] pub mod xcap;
 
-pub mod opus_codec;
-pub mod sat_telephony;
-pub mod speech_commands;
-pub mod tor_transport;
+#[path = "opus_codec.rdza"] pub mod opus_codec;
+#[path = "sat_telephony.rdza"] pub mod sat_telephony;
+#[path = "speech_commands.rdza"] pub mod speech_commands;
+#[path = "tor_transport.rdza"] pub mod tor_transport;
 
-pub mod fish_audio;
+#[path = "fish_audio.rdza"] pub mod fish_audio;
 
 pub mod offline_heartbeat;
 
