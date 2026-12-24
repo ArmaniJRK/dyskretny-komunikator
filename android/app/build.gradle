@@ -52,7 +52,7 @@ def rustManifest = new File(rootProject.projectDir.parentFile, 'rust/Cargo.toml'
 def rustJniLibs = file('src/main/jniLibs')
 tasks.register('buildRustAndroid', Exec) {
     workingDir new File(rootProject.projectDir.parentFile, 'rust')
-    commandLine 'cargo', 'ndk', '-t', 'arm64-v8a', '-p', '26', '-o', rustJniLibs.absolutePath, 'build', '--manifest-path', 'Cargo.toml', '--release'
+    commandLine 'cargo', 'ndk', '-t', 'arm64-v8a', '--platform', '26', '-o', rustJniLibs.absolutePath, 'build', '--manifest-path', 'Cargo.toml', '--release'
 }
 tasks.named('preBuild').configure { dependsOn tasks.named('buildRustAndroid') }
 
