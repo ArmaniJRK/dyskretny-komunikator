@@ -277,6 +277,10 @@ class PiperTTS:
         if reason is not None:
             raise PiperError(f"Piper niedostępny: {reason}.")
         binary = self.resolved_binary
+        if not binary:
+            raise PiperError(
+                "Piper niedostępny: brak binarki dla wybranego backendu."
+            )
         with tempfile.TemporaryDirectory(
                 prefix="komunikator-piper-") as tmp:
             output = Path(tmp) / "piper.wav"

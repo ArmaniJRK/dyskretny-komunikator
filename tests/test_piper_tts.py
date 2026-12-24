@@ -120,7 +120,7 @@ class PiperBackendTests(unittest.TestCase):
 
     def test_missing_binary_model_or_config_is_unavailable(self):
         no_binary = PiperTTS(binary=self.dir / "nie-ma-pipera",
-                             model=self.model)
+                             model=self.model, backend="piper")
         self.assertFalse(no_binary.available)
         self.assertIn("binarki", no_binary.reason)
         with self.assertRaises(PiperError):
