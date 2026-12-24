@@ -6,6 +6,7 @@ import android.app.AlertDialog
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.MediaPlayer
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Build
@@ -43,6 +44,7 @@ import pl.armani.komunikator.core.User
 import pl.armani.komunikator.core.V2KChannel
 import pl.armani.komunikator.core.VoiceDeliveryRouter
 import pl.armani.komunikator.core.relationLabelPl
+import java.io.File
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.util.Locale
@@ -112,6 +114,8 @@ class MainActivity : Activity() {
     private var mediaSession: MediaSession? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private val fishAudio = FishAudioTts()
+    private var fishPlayer: MediaPlayer? = null
 
     // Widoki (budowane programowo, bez layoutów XML).
     private lateinit var statusView: TextView
@@ -174,6 +178,9 @@ class MainActivity : Activity() {
         mediaSession?.isActive = false
         mediaSession?.release()
         tts?.shutdown()
+        fishAudio.clear()
+        fishPlayer?.release()
+        fishPlayer = null
         controlExecutor.shutdownNow()
         chatbotExecutor.shutdownNow()
         super.onDestroy()
@@ -531,6 +538,39 @@ root.addView(label("Ja i sieć"))
         })
         chatbotAnswerView = TextView(this)
         root.addView(chatbotAnswerView)
+
+        root.addView(label("Fish Audio — głos Jarvisa (próbka tylko w sesji)"))
+        root.addView(TextView(this).apply {
+            text = "Przeczytaj tekst z ekranu podczas nagrania. Maksymalnie 120 sekund. Próbka pozostaje w RAM i jest kasowana po restarcie aplikacji lub zmianie profilu."
+        })
+        val fishKeyField = field("klucz API Fish Audio", password = true)
+        val fishConsent = CheckBox(this).apply {
+            text = "Zgadzam się wysłać próbkę głosu do Fish Audio w celu syntezy mowy"
+            setTextColor(Color.rgb(220, 239, 226))
+        }
+        root.addView(fishKeyField)
+        root.addView(fishConsent)
+        root.addView(button("Zapisz ustawienia Fish Audio (tylko w pamięci)") {
+            fishAudio.configure(fishKeyField.text.toString(), fishConsent.isChecked)
+            log(if (fishConsent.isChecked) "Fish Audio: zgoda aktywna. Próbka nie została jeszcze wysłana." else "Fish Audio: brak zgody; próbka/ustawienia sesji wyczyszczone.")
+        })
+        root.addView(button("NAGRAJ GŁOS (maks. 120 s)") {
+            if (!fishConsent.isChecked) {
+                AlertDialog.Builder(this).setTitle("Wymagana zgoda")
+                    .setMessage("Zaznacz zgodę na wysłanie próbki do Fish Audio. Nagranie pozostanie lokalnie w RAM do syntezy.")
+                    .setPositiveButton("OK", null).show()
+            } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                requestNeededPermissions()
+                log("Przyznaj dostęp do mikrofonu i ponów nagranie.")
+            } else {
+                fishAudio.configure(fishKeyField.text.toString(), true)
+                log("Czytaj wyświetlony tekst. Nagrywanie zakończy się po 120 sekundach lub po naciśnięciu STOP.")
+                fishAudio.startRecording(book.selfUser.displayName ?: book.selfUser.id) { ok, message ->
+                    runOnUiThread { log("Fish Audio: $message") }
+                }
+            }
+        })
+        root.addView(button("STOP — zakończ nagrywanie") { fishAudio.stopRecording() })
 
         root.addView(label("Audio, PTT i kanał odbiorcy"))
         root.addView(switch(
@@ -928,6 +968,8 @@ root.addView(label("Ja i sieć"))
                 log("Zmień dane po rozłączeniu bieżącego połączenia.")
                 return
             }
+            val oldSelfId = book.selfUser.id
+            val oldSelfName = book.selfUser.displayName
             try {
                 val newSelf = User(
                     id = id.trim(),
@@ -944,6 +986,10 @@ root.addView(label("Ja i sieć"))
                     newSelf, users,
                 )
                 replaceBook(rebuilt)
+                if (oldSelfId != newSelf.id || oldSelfName != newSelf.displayName) {
+                    fishAudio.clear()
+                    log("Zmiana profilu: próbka i klucz Fish Audio wyczyszczone z pamięci.")
+                }
                 listenPort.trim().toIntOrNull()?.let {
                     require(it in 1..65535) { "Port nasłuchu poza zakresem." }
                     settings.listenPort = it
@@ -1763,6 +1809,21 @@ root.addView(label("Ja i sieć"))
                 }
             }
             handler.post { refreshStatus() }
+        }
+    }
+
+    private fun playFishAudio(file: File) {
+        try {
+            fishPlayer?.release()
+            fishPlayer = MediaPlayer().apply {
+                setDataSource(file.absolutePath)
+                setOnPreparedListener { it.start() }
+                setOnCompletionListener { player -> player.release(); if (fishPlayer === player) fishPlayer = null }
+                setOnErrorListener { player, _, _ -> player.release(); if (fishPlayer === player) fishPlayer = null; true }
+                prepareAsync()
+            }
+        } catch (e: Exception) {
+            log("Nie można odtworzyć głosu Fish Audio (${e.javaClass.simpleName}).")
         }
     }
 
