@@ -1,42 +1,57 @@
 name: Testy
-on: [push, pull_request]
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
 jobs:
   testy:
+    name: Python core
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      # Testy potrzebuja tylko cryptography; sounddevice (audio) jest
-      # importowane leniwie i nie jest potrzebne w CI.
-      - run: pip install "cryptography>=42"
-      - run: python -m unittest discover -s tests -v
-      - run: cd przypal && python -m unittest discover -s tests -v
+      - name: Install test dependency
+        run: python -m pip install --disable-pip-version-check "cryptography>=42"
+      - name: Run Python tests
+        run: sh scripts/test-python.sh
+
   testy-node:
+    name: Node.js core
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-      # Rdzen Node.js: zero zaleznosci, testy wbudowanym runnerem.
-      - run: cd node && node --test
+      - run: sh scripts/test-node.sh
+
   testy-rust:
+    name: Rust core
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # Port Rust: tylko biblioteka standardowa, testy offline.
-      - run: cd rust && cargo test --offline
+      - run: sh scripts/test-rust.sh
+
   testy-kotlin:
+    name: Kotlin/JVM core
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
-      # Rdzen Kotlin: zero zaleznosci, kompilacja samym kotlinc
-      # (wersja przypieta, apt ma za stary kotlin).
-      - run: curl -sL -o /tmp/kotlin.zip https://github.com/JetBrains/kotlin/releases/download/v2.0.21/kotlin-compiler-2.0.21.zip && unzip -q /tmp/kotlin.zip -d /tmp && echo "/tmp/kotlinc/bin" >> "$GITHUB_PATH"
-      - run: cd kotlin && bash run-tests.sh
+      - uses: actions/checkout@v4
+      - name: Install pinned Kotlin compiler
+        run: |
+          curl --fail --location --retry 3 --retry-all-errors --silent --show-error \
+            -o /tmp/kotlin.zip \
+            https://github.com/JetBrains/kotlin/releases/download/v2.0.21/kotlin-compiler-2.0.21.zip
+          unzip -q /tmp/kotlin.zip -d /tmp
+          echo "/tmp/kotlinc/bin" >> "$GITHUB_PATH"
+      - run: sh scripts/test-kotlin.sh
