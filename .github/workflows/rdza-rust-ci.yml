@@ -1,4 +1,7 @@
 name: RDZA and Rust CI
+concurrency:
+  group: rdza-rust-${{ github.ref }}
+  cancel-in-progress: true
 on:
   pull_request:
     paths:
@@ -6,7 +9,7 @@ on:
       - "rust/**"
       - ".github/workflows/rdza-rust-ci.yml"
   push:
-    branches: ["**"]
+    branches: [main]
     paths:
       - "rdza/**"
       - "rust/**"

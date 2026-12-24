@@ -1,11 +1,14 @@
 name: Android CI
+concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: true
 on:
   pull_request:
     paths:
       - "android/**"
       - ".github/workflows/android-ci.yml"
   push:
-    branches: ["**"]
+    branches: [main]
     paths:
       - "android/**"
       - ".github/workflows/android-ci.yml"
