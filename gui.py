@@ -29,6 +29,7 @@ import json
 from array import array
 import pathlib
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -288,6 +289,8 @@ class GuiBackend:
         self.mic_gain = 1.0
         self.output_volume = 1.0
         self.vad_threshold = None
+        self._mic_last_callback = 0.0
+        self._playback_last_write = 0.0
         self._lock = threading.RLock()
         self.telemetry = telemetry
         # Bramka zgody nadawcy właściciela lokalnego: istnieje też
@@ -354,6 +357,7 @@ class GuiBackend:
             return
 
         def on_input(indata, frames, time_info, status):
+            self._mic_last_callback = time.monotonic()
             pcm = bytes(indata)
             if session.voice_isolator is not None:
                 pcm = session.voice_isolator.process(pcm)
@@ -396,6 +400,7 @@ class GuiBackend:
                                 samples = array("h", (max(-32768, min(32767, round(v * self.output_volume))) for v in samples))
                                 pcm = samples.tobytes()
                             output.write(pcm)
+                            self._playback_last_write = time.monotonic()
             except Exception as exc:
                 self.audio_note = f"audio: niedostępne ({exc})"
 
@@ -822,14 +827,16 @@ class GuiBackend:
                     "vad_threshold": (session.config.vad_threshold if self.vad_threshold is None and session else (self.vad_threshold or 0.0)),
                 },
                 "audio_io": {
-                    "microphone": bool(session and "mikrofon i głośnik aktywne" in self.audio_note),
+                    "microphone": bool(session and self._mic_last_callback
+                                       and time.monotonic() - self._mic_last_callback < 2.0),
                     "sending": bool(session and session.call.audio_allowed
                                     and session.webrtc is not None
                                     and (webrtc.get("packets_sent") or 0) > 0),
                     "receiving": bool(session and session.call.audio_allowed
                                       and session.webrtc is not None
                                       and (webrtc.get("packets_received") or 0) > 0),
-                    "playback": bool(session and "mikrofon i głośnik aktywne" in self.audio_note),
+                    "playback": bool(session and self._playback_last_write
+                                     and time.monotonic() - self._playback_last_write < 2.0),
                     "ptt": bool(session and session.transmitting.is_set()),
                 },
                 "voice_delivery": (
