@@ -1033,8 +1033,15 @@ root.addView(label("Ja i sieć"))
     private fun sessionFor(peerId: String): Session = synchronized(callLock) {
         sessions[peerId]?.let { existing ->
             // Książka mogła się zmienić: reguła obowiązuje zawsze.
-            book.requireFriend(peerId)
+            val peer = book.requireFriend(peerId)
+            if (!RustCore.canConnect(peer.relation, peer.enabled)) {
+                throw IllegalStateException("Rust core odrzucił połączenie: wymagany aktywny znajomy.")
+            }
             return@synchronized existing
+        }
+        val peer = book.requireFriend(peerId)
+        if (!RustCore.canConnect(peer.relation, peer.enabled)) {
+            throw IllegalStateException("Rust core odrzucił połączenie: wymagany aktywny znajomy.")
         }
         val transport = transports.getOrPut(peerId) {
             UdpTransport(
@@ -1189,7 +1196,14 @@ root.addView(label("Ja i sieć"))
             // Bramki rdzenia: zgoda nadawcy + akceptacja odbiorcy.
             // Wyjątek = ramka nie wychodzi (np. rozłączenie w trakcie).
             try {
-                synchronized(callLock) { session.sendAudioFrame(frame) }
+                synchronized(callLock) {
+                    if (!RustCore.canTransmitAudio(
+                            session.state == CallState.ACTIVE,
+                            session.state == CallState.ACTIVE,
+                        )
+                    ) throw IllegalStateException("Rust core zablokował audio przed akceptacją.")
+                    session.sendAudioFrame(frame)
+                }
             } catch (ignored: Exception) {
                 // Cisza zamiast spamu w dzienniku co 20 ms.
             }
@@ -1350,7 +1364,13 @@ root.addView(label("Ja i sieć"))
         val peeked = PacketCrypto.peek(data, length) ?: return
         val senderId = peeked.first
         val friend = try {
-            synchronized(callLock) { book.requireFriend(senderId) }
+            synchronized(callLock) {
+                val verified = book.requireFriend(senderId)
+                if (!RustCore.canConnect(verified.relation, verified.enabled)) {
+                    throw IllegalArgumentException("Rust core odrzucił nadawcę.")
+                }
+                verified
+            }
         } catch (error: Exception) {
             return // obcy/kontakt/disabled: cisza
         }
