@@ -43,6 +43,14 @@ class GuiBackendTests(unittest.TestCase):
             self.backend.session.stop_event.set()
             self.backend.session.sock.close()
 
+    def test_state_exposes_diagnostic_payload_even_without_call(self):
+        state = self.backend.state()
+        self.assertEqual(state["webrtc"]["transport"], "off")
+        self.assertEqual(state["audio_io"], {
+            "microphone": False, "sending": False,
+            "receiving": False, "playback": False,
+        })
+
     def test_state_lists_book_with_dog_flag_and_can_connect(self):
         state = self.backend.state()
         users = {u["id"]: u for u in state["users"]}
@@ -117,6 +125,8 @@ class GuiHttpTests(unittest.TestCase):
                 page = response.read().decode("utf-8")
             self.assertIn("Komunikator", page)
             self.assertIn("Odbierz", page)
+            self.assertIn("Jakość połączenia", page)
+            self.assertIn("diag-rtt", page)
             with urllib.request.urlopen(
                     f"http://127.0.0.1:{port}/api/state") as response:
                 state = json.loads(response.read())
