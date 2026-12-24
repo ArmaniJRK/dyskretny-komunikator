@@ -1,0 +1,3 @@
+fn main() {
+    println!("RDZA 0.1 — kod wykonywany przez kompilator Rust.");
+}
