@@ -752,10 +752,15 @@ class GuiBackend:
                 "webrtc": (session.webrtc_status() if session else
                            {"transport": "off", "state": "idle"}),
                 "audio_io": {
-                    "microphone": bool(session and session.transmitting.is_set()),
-                    "sending": bool(session and session.call.audio_allowed and session.transmitting.is_set()),
-                    "receiving": bool(session and session.call.audio_allowed and session.webrtc is not None and session.webrtc.state == "connected"),
-                    "playback": bool(session and session.voice_router.channel(session.voice_router.preferred).enabled),
+                    "microphone": bool(session and "mikrofon i głośnik aktywne" in self.audio_note),
+                    "sending": bool(session and session.call.audio_allowed
+                                    and session.webrtc is not None
+                                    and (session.webrtc_status().get("packets_sent") or 0) > 0),
+                    "receiving": bool(session and session.call.audio_allowed
+                                      and session.webrtc is not None
+                                      and (session.webrtc_status().get("packets_received") or 0) > 0),
+                    "playback": bool(session and "mikrofon i głośnik aktywne" in self.audio_note),
+                    "ptt": bool(session and session.transmitting.is_set()),
                 },
                 "voice_delivery": (
                     {"channel": session.voice_router.preferred,
