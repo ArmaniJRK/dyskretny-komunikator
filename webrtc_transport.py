@@ -1087,9 +1087,8 @@ class _AiortcPeer:
             self._stats_previous = (now, sent, received)
             dtls = []
             for transceiver in self._pc.getTransceivers():
-                transport = getattr(getattr(transceiver, "sender", None), "transport", None)
-                transport = getattr(transport, "transport", transport)
-                state = getattr(transport, "state", None)
+                dtls_transport = getattr(getattr(transceiver, "sender", None), "transport", None)
+                state = getattr(dtls_transport, "state", None)
                 if state and state not in dtls: dtls.append(state)
             relay = getattr(local, "candidateType", "") == "relay" or getattr(remote, "candidateType", "") == "relay"
             return {"ice_state": self._pc.iceConnectionState,
