@@ -135,10 +135,12 @@ class FishAudioTts {
         }
     }
 
-    private fun sampleText(name: String): String =
-        "Cześć, tu ${name.ifBlank { "użytkownik" }}. To jest próbka mojego głosu do syntezy mowy. " +
+    private fun sampleText(name: String): String {
+        val safeName = name.ifBlank { "użytkownik" }
+        return "Cześć, tu $safeName. To jest próbka mojego głosu do syntezy mowy. " +
             "Mówię spokojnie i wyraźnie, tak jak rozmawiam na co dzień. " +
             "Dyskretny komunikator, połącz, odbierz, rozłącz. Dziękuję."
+    }
 
     private fun wav(pcm: ByteArray, sampleRate: Int): ByteArray {
         val out = ByteArrayOutputStream(44 + pcm.size)
