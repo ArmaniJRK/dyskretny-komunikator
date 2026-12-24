@@ -87,6 +87,7 @@ fn offline_heartbeat_is_ephemeral_consent_gated_and_never_queued() {
     assert_eq!(beat.protocol,"0.35");
     assert!(beat.is_fresh(110.0,HEARTBEAT_TTL_SECONDS));
     assert!(!beat.is_fresh(131.0,HEARTBEAT_TTL_SECONDS));
+    drop(link);
     assert_eq!(sent,1);
     let mut no_link=CallbackDirectLink::new("bluetooth-le",None::<fn(&EphemeralHeartbeat)->Result<(),String>>);
     assert_eq!(send_heartbeat_once(&book,"friend",pos,&mut no_link,true,100.0),Err(HeartbeatError::LinkUnavailable));
