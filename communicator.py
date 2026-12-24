@@ -2817,7 +2817,8 @@ class Communicator:
                  sender_consent: SenderConsentGate | None = None,
                  chatbot: ChatbotSession | None = None,
                  webrtc_config: WebRtcConfig | None = None,
-                 webrtc_factory=None
+                 webrtc_factory=None,
+                 jarvis_audio_bridge=None
                  ) -> None:
         self.address_book = address_book
         self.address_book_path = address_book_path
@@ -2855,6 +2856,9 @@ class Communicator:
         self.webrtc_config = webrtc_config
         self._webrtc_factory = webrtc_factory
         self.webrtc: WebRtcTransport | None = None
+        # Opcjonalny most Jarvis: domyślnie wyłączony, aktywowany
+        # wyłącznie jawną akcją użytkownika dla bieżącego call_id.
+        self.jarvis_audio_bridge = jarvis_audio_bridge
         self._webrtc_consent_token = None
         # Egzekwowanie reguły: bez wpisu "znajomy" nie ma połączenia.
         self.peer_user = address_book.require_friend(peer_user_id)
@@ -3358,6 +3362,9 @@ class Communicator:
                 pcm, sender_id=self.peer_user.id,
                 can_connect=can_connect(self.peer_user.id),
                 audio_allowed=self.call.audio_allowed)
+            bridge = self.jarvis_audio_bridge
+            if bridge is not None and bridge.enabled:
+                bridge.feed_remote_audio(pcm, session_id=call_id)
 
         def on_text(text: str) -> None:
             print(f"\nWebRTC tekst {self.peer_user.display_name}: "
@@ -3382,6 +3389,9 @@ class Communicator:
             peer_connection_factory=self._webrtc_factory)
         transport.attach_consent_gate(self.sender_consent, token)
         self.webrtc = transport
+        bridge = self.jarvis_audio_bridge
+        if bridge is not None and bridge.enabled:
+            bridge.bind_transport(call_id, transport.send_audio_frame)
         if not transport.available:
             print(f"WebRTC niedostępne: "
                   f"{transport.unavailable_reason}. Zainstaluj "
@@ -3395,7 +3405,41 @@ class Communicator:
             except (WebRtcError, ValueError) as exc:
                 print(f"WebRTC: {exc}")
 
+    def enable_jarvis_ai(self) -> bool:
+        """Jawnie dołącz lokalny Jarvis do bieżącej zaakceptowanej rozmowy.
+
+        Wywoływać wyłącznie z akcji użytkownika (np. przycisku UI).
+        Nie otwiera mikrofonu; przekazuje Jarvisowi tylko audio peer-a.
+        """
+        bridge = self.jarvis_audio_bridge
+        call_id = self.call.call_id
+        if (bridge is None or self.webrtc is None or not call_id
+                or not self.call.audio_allowed
+                or not self.address_book.can_connect(self.peer_user.id)):
+            return False
+        if not bridge.enable(call_id):
+            return False
+        if not bridge.bind_transport(call_id, self.webrtc.send_audio_frame):
+            bridge.disable(session_id=call_id)
+            return False
+        return True
+
+    def disable_jarvis_ai(self) -> bool:
+        """Natychmiast wyłącz Jarvisa w tej rozmowie (akcja użytkownika)."""
+        bridge = self.jarvis_audio_bridge
+        if bridge is None:
+            return False
+        return bridge.disable(session_id=self.call.call_id)
+
+    def jarvis_ai_enabled(self) -> bool:
+        bridge = self.jarvis_audio_bridge
+        return bool(bridge is not None and bridge.enabled
+                    and bridge.session_id == self.call.call_id
+                    and self.call.audio_allowed)
+
     def _close_webrtc(self) -> None:
+        if self.jarvis_audio_bridge is not None:
+            self.jarvis_audio_bridge.disable()
         if self.webrtc is not None:
             try:
                 self.webrtc.close()
